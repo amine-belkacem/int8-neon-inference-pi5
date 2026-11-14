@@ -69,6 +69,10 @@ def main() -> int:
     parser.add_argument("--model", type=Path, default=MODELS_DIR / "cnn_scratch.tq")
     parser.add_argument("--tiles", type=Path, default=data.DEFAULT_TILES)
     parser.add_argument("--build-label", default="", help="free text recorded in the result (compiler flags...)")
+    parser.add_argument("--reference", type=Path, default=None,
+                        help="precomputed golden records (.npz) instead of running golden.py (slow on the Pi)")
+    parser.add_argument("--save-reference", type=Path, default=None,
+                        help="write the golden records computed here to this .npz")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
@@ -88,8 +92,19 @@ def main() -> int:
         print(run.stdout.strip())
         c_crc, c_logits, c_acc = read_engine_output(out_bin, len(tiles), n_ops, n_classes)
 
-    print("Python reference ...", flush=True)
-    g_crc, g_logits, g_acc = golden_records(ops, tiles)
+    if args.reference is not None:
+        with np.load(args.reference) as z:
+            if str(z["tiles_sha256"]) != tiles_sha or str(z["model_sha256"]) != sha256_of(args.model):
+                print("ECHEC: the reference file was computed on other tiles or another model")
+                return 1
+            g_crc, g_logits, g_acc = z["crc"], z["logits"], z["head_acc"]
+        print(f"Python reference loaded from {args.reference}")
+    else:
+        print("Python reference ...", flush=True)
+        g_crc, g_logits, g_acc = golden_records(ops, tiles)
+        if args.save_reference is not None:
+            np.savez(args.save_reference, crc=g_crc, logits=g_logits, head_acc=g_acc,
+                     tiles_sha256=tiles_sha, model_sha256=sha256_of(args.model))
 
     per_op = (c_crc == g_crc)
     tiles_all_layers_identical = int(np.all(per_op, axis=1).sum())

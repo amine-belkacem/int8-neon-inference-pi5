@@ -17,3 +17,9 @@ out/
 
 # EuroSAT data is downloaded by a script, never committed
 /data/
+
+# Pi side
+.venv-pi/
+results/pi-quick/
+results_pi_*.tar.gz
+*.tar.gz

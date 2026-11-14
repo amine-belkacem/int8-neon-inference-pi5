@@ -70,6 +70,9 @@ typedef struct {
 /* Called after each op with its output, for layer-by-layer tests. May be NULL. */
 typedef void (*tq_op_hook)(void *ctx, int op_index, const int8_t *out, size_t n_bytes);
 
+/* sizeof(tq_op), sizeof(tq_model), sizeof(tq_engine): lets bindings (ctypes) check their layout. */
+void tq_abi_sizes(size_t sizes[3]);
+
 const char *tq_status_str(tq_status status);
 const char *tq_op_type_name(tq_op_type type);
 

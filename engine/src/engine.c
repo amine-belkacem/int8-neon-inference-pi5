@@ -14,6 +14,13 @@ static size_t op_output_bytes(const tq_op *op)
     return (size_t)op->out_h * op->out_w * op->out_c;
 }
 
+void tq_abi_sizes(size_t sizes[3])
+{
+    sizes[0] = sizeof(tq_op);
+    sizes[1] = sizeof(tq_model);
+    sizes[2] = sizeof(tq_engine);
+}
+
 size_t tq_max_activation_bytes(const tq_model *model)
 {
     size_t max = 0;

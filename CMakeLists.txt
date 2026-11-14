@@ -38,15 +38,31 @@ add_library(tq_core OBJECT
 )
 target_include_directories(tq_core PUBLIC engine/include)
 target_compile_options(tq_core PRIVATE ${TQ_WARNINGS})
+set_target_properties(tq_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(tq STATIC $<TARGET_OBJECTS:tq_core> engine/src/file_io.c)
 target_include_directories(tq PUBLIC engine/include)
 target_compile_options(tq PRIVATE ${TQ_WARNINGS})
 
+# Shared library for the Python benchmark (ctypes), same objects.
+add_library(tq_shared SHARED $<TARGET_OBJECTS:tq_core> engine/src/file_io.c)
+target_include_directories(tq_shared PUBLIC engine/include)
+target_compile_options(tq_shared PRIVATE ${TQ_WARNINGS})
+set_target_properties(tq_shared PROPERTIES OUTPUT_NAME tinyq PREFIX "lib")
+
 # Command-line runner: model + raw tiles -> per-op CRCs and logits.
 add_executable(tq_run apps/tq_run.c)
 target_link_libraries(tq_run PRIVATE tq)
 target_compile_options(tq_run PRIVATE ${TQ_WARNINGS})
+
+# Latency benchmark. The compile flags are recorded in every result it writes.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" TQ_BUILD_TYPE_UPPER)
+string(STRIP "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${TQ_BUILD_TYPE_UPPER}}" TQ_FLAGS_STRING)
+add_executable(tq_bench apps/tq_bench.c)
+target_link_libraries(tq_bench PRIVATE tq)
+target_compile_options(tq_bench PRIVATE ${TQ_WARNINGS})
+target_compile_definitions(tq_bench PRIVATE
+    "TQ_BUILD_FLAGS=\"${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION} ${TQ_FLAGS_STRING}\"")
 
 enable_testing()
 
@@ -68,6 +84,9 @@ tq_add_test(test_kernels)
 tq_add_test(test_model ${TQ_MODEL})
 if(NOT TQ_VECTORS STREQUAL "")
     tq_add_test(test_vectors ${TQ_MODEL} ${TQ_VECTORS})
+    # Smoke test of the benchmark binary on the raw tiles written next to the vectors.
+    add_test(NAME bench_smoke
+             COMMAND tq_bench ${TQ_MODEL} ${TQ_VECTORS}.tiles.bin ${CMAKE_BINARY_DIR}/bench_smoke.json 1 3 2)
 endif()
 
 # The inference objects must not call the allocator: nm lists their undefined

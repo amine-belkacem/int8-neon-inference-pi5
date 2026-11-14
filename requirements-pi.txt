@@ -1,0 +1,6 @@
+# Raspberry Pi 5 (aarch64). Same versions as on the PC, so the ONNX Runtime
+# numbers differ only by the hardware kernels, not by the release.
+numpy==2.5.4
+onnx==1.23.2
+onnxruntime==1.32.0
+torch==2.15.0

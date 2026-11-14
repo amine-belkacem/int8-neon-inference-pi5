@@ -10,6 +10,15 @@
     "quantization": "ONNX Runtime static QDQ: weights int8 per channel, activations uint8 per tensor, 500 calibration tiles",
     "dataset": "EuroSAT RGB (Helber et al., 2019), MIT license"
   },
+  "cnn_scratch_pct100_seed0.pt": {
+    "bytes": 4727237,
+    "sha256": "53365947faa455d1556d2c2e34e964aca0864969e3207a43e9c6a8d6b0ad9a90",
+    "source_repository": "https://github.com/amine-belkacem/eurosat-onboard-transfer",
+    "source_commit": "368415c7b63996b5316bc60b7802c6deeb4d82c3",
+    "source_path": "deploy/checkpoints/cnn_scratch_pct100_seed0.pt",
+    "note": "PyTorch checkpoint both ONNX files were exported from. Used for the PyTorch FP32 column on the Pi.",
+    "dataset": "EuroSAT RGB (Helber et al., 2019), MIT license"
+  },
   "cnn_scratch_fp32.onnx": {
     "bytes": 4705601,
     "sha256": "a13dfabefd3be2a4cb3c365ba32c2aedef1fd73aaa4f22b43980013096ff5a1f",

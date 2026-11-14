@@ -45,7 +45,10 @@ def main() -> int:
             f.write(np.ascontiguousarray(tiles[t]).tobytes())
             for o in outputs:
                 f.write(np.ascontiguousarray(o[t]).astype(np.int8).tobytes())
-    print(f"{len(tiles)} tiles x {len(ops)} ops -> {args.out} ({args.out.stat().st_size} bytes)")
+    # The same tiles as raw bytes, for tq_run / tq_bench (bench_smoke test).
+    tiles_bin = args.out.with_name(args.out.name + ".tiles.bin")
+    tiles_bin.write_bytes(np.ascontiguousarray(tiles).tobytes())
+    print(f"{len(tiles)} tiles x {len(ops)} ops -> {args.out} ({args.out.stat().st_size} bytes), {tiles_bin}")
     return 0
 
 
