@@ -1,0 +1,13 @@
+{
+  "cnn_scratch_int8.onnx": {
+    "bytes": 1218907,
+    "sha256": "d2daa4c68730b73e51a0411e0fcbc8a7353f87d30a53048b204d625df9f8e5e8",
+    "source_repository": "https://github.com/amine-belkacem/eurosat-onboard-transfer",
+    "source_commit": "368415c7b63996b5316bc60b7802c6deeb4d82c3",
+    "source_path": "deploy/onnx/cnn_scratch_int8.onnx",
+    "checkpoint": "cnn_scratch_pct100_seed0.pt",
+    "checkpoint_test_accuracy_fp32": 0.9869135802469136,
+    "quantization": "ONNX Runtime static QDQ: weights int8 per channel, activations uint8 per tensor, 500 calibration tiles",
+    "dataset": "EuroSAT RGB (Helber et al., 2019), MIT license"
+  }
+}

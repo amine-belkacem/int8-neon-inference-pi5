@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# CMake / build trees
+build/
+build-*/
+out/
+
+# Editors
+.vs/
+.vscode/
+*.swp
+
+# EuroSAT data is downloaded by a script, never committed
+data/
