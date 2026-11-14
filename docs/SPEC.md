@@ -120,6 +120,20 @@ change.
    graph optimisations off matches my reference within 1 LSB. The ARM build
    on the Pi uses different kernels, so E4 is judged there, in milestone 3.
 
+## Changes after milestone 2
+
+4. **The scalar engine uses a direct convolution, not im2col + GEMM.** For
+   plain C, the direct 7-loop version is the most readable reference and
+   needs no extra buffer: the arena is just two 131,072-byte ping-pong
+   buffers (262,144 bytes). im2col + GEMM, then implicit GEMM, arrive with
+   the NEON kernels (M4, M5), where the data layout is what matters.
+5. **Layer-by-layer checks use CRC-32 on the full test set.** Comparing all
+   22 op outputs of 4,050 tiles byte for byte would mean writing about
+   2.4 GB. `tq_run` writes the CRC-32 of each op output instead, and
+   `scripts/check_bitexact.py` computes the same CRCs from the reference.
+   Byte-for-byte comparison is still done on the first tiles in CI
+   (`test_vectors`).
+
 ## Measurement protocol (Pi 5)
 
 - CPU governor `performance`, active cooler.

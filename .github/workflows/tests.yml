@@ -19,7 +19,7 @@ jobs:
       - run: python -m pytest -v
 
   c-x86:
-    # Native x86-64 build: the scalar path, plus a sanitizer build that catches
+    # Native x86-64 build: the scalar engine, plus a sanitizer build that catches
     # out-of-bounds accesses and undefined behaviour (signed overflow, bad shifts).
     runs-on: ubuntu-24.04
     strategy:
@@ -28,27 +28,45 @@ jobs:
         sanitize: [OFF, ON]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Golden per-layer vectors (NumPy only)
+        run: |
+          pip install numpy==2.5.4
+          pip install -e . --no-deps
+          python scripts/gen_vectors.py --tiles tests/data/test_tiles_32.npz --count 8 --out vectors.bin
       - name: Configure
         run: >
           cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DTQ_SANITIZE=${{ matrix.sanitize }} -DTQ_EXPECT_DOTPROD=0
+          -DTQ_VECTORS=${{ github.workspace }}/vectors.bin
       - run: cmake --build build -j
       - run: ctest --test-dir build --output-on-failure -V
 
   c-aarch64-qemu:
     # Cross-build for the Pi 5 CPU and run the tests under qemu-user.
-    # This checks correctness of the NEON/dotprod code, never its speed.
+    # This checks correctness of the code, never its speed.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Install cross toolchain and QEMU
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
+      - name: Golden per-layer vectors (NumPy only, on the host)
+        run: |
+          pip install numpy==2.5.4
+          pip install -e . --no-deps
+          python scripts/gen_vectors.py --tiles tests/data/test_tiles_32.npz --count 8 --out vectors.bin
       - name: Configure
         run: >
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-linux-gnu.cmake -DTQ_EXPECT_DOTPROD=1
+          -DTQ_VECTORS=${{ github.workspace }}/vectors.bin
       - run: cmake --build build -j
       - name: Check the binaries really are AArch64
         run: file build/test_crc32 | grep -q "ARM aarch64"

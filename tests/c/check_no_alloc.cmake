@@ -1,0 +1,23 @@
+# Fails if an inference object file references the heap allocator.
+# Usage: cmake -DNM=<nm> -DOBJECTS=<obj1;obj2;...> -P check_no_alloc.cmake
+set(FORBIDDEN malloc calloc realloc free aligned_alloc _aligned_malloc posix_memalign)
+string(REPLACE "|" ";" OBJECTS "${OBJECTS}")
+set(failed FALSE)
+foreach(obj IN LISTS OBJECTS)
+    execute_process(COMMAND ${NM} -u ${obj} OUTPUT_VARIABLE undefined RESULT_VARIABLE rc)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "ECHEC nm a echoue sur ${obj}")
+    endif()
+    foreach(sym IN LISTS FORBIDDEN)
+        # Symbols may carry a leading underscore or a versioned suffix (@GLIBC...).
+        if(undefined MATCHES "(^|[ \n_])${sym}($|[\n@])")
+            message(SEND_ERROR "ECHEC ${obj}: obtenu=reference a ${sym} attendu=aucune allocation")
+            set(failed TRUE)
+        endif()
+    endforeach()
+endforeach()
+list(LENGTH OBJECTS n)
+if(failed)
+    message(FATAL_ERROR "allocation found in inference code")
+endif()
+message(STATUS "no_alloc_in_inference: ${n} objects checked, no allocator reference")

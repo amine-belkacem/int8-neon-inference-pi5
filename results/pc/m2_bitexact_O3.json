@@ -1,0 +1,21 @@
+{
+  "milestone": 2,
+  "requirement": "E1",
+  "n_tiles": 4050,
+  "n_ops": 22,
+  "tiles_sha256": "355d91e57c79a86ecb67f978d16993d05d07c28fc94c7a99c62c76ed0907b459",
+  "model_sha256": "67bc43bbe81a721f2a73696a6484783f1b7e602b46b105e9223ac55c814763ea",
+  "engine_build": "4050 tiles, 22 ops, arena 262144 bytes, build x86-64 scalar",
+  "build_label": "gcc 16.2 -O3 (CMake Release), x86-64",
+  "environment": {
+    "machine": "AMD64",
+    "os": "Windows-11-10.0.26300-SP0"
+  },
+  "op_outputs_compared": 89100,
+  "op_outputs_identical": 89100,
+  "tiles_with_all_layers_identical": 4050,
+  "logits_identical_tiles": 4050,
+  "head_acc_identical_tiles": 4050,
+  "first_mismatch": null,
+  "accuracy_engine_int8_logits": 0.9841975308641975
+}

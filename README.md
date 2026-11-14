@@ -6,7 +6,28 @@ Most people deploy a quantized network through a black box: export to ONNX or TF
 
 The rule I set myself: the engine has to give **the same bytes** as an integer reference model, layer by layer, on every test tile. Speed only counts once that holds.
 
-> **Status: milestone 1 done.** The integer reference model exists and is checked against ONNX Runtime on my PC. There is no C inference code yet and nothing has run on the Pi, so this README makes no speed claim.
+> **Status: milestone 2 done.** The scalar C engine matches the integer reference bit for bit on every layer of every test tile. Nothing has run on the Pi yet, so this README makes no speed claim.
+
+## Milestone 2: a scalar C engine, bit-exact
+
+The engine (`engine/`) is plain C11 with no dependency:
+
+- `tq_model_parse()` checks `model.tq` (CRC-32, magic, version, every offset and size, multipliers in range, worst-case accumulator below 2^31, each op's input shape equal to the previous op's output) and builds a table of pointers into the file buffer. Nothing is copied.
+- `tq_run()` runs the 22 ops in a static arena of two ping-pong buffers, 262,144 bytes in total (2 x 64 x 64 x 32). Inference never touches the allocator: a ctest runs `nm` on the inference objects and fails if any of them references `malloc`, `free` and friends.
+- Kernels are written for reading, not speed: a direct 3x3 convolution in NHWC, one output at a time. Out-of-image taps use the input zero-point, which is the code of the real value 0.
+
+Results on the 4,050 test tiles, from [`results/pc/m2_bitexact_O3.json`](results/pc/m2_bitexact_O3.json) and [`results/pc/m2_bitexact_O2_novec.json`](results/pc/m2_bitexact_O2_novec.json):
+
+| Check | gcc -O3 | gcc -O2 -fno-tree-vectorize |
+|---|---|---|
+| Op outputs identical to the reference (22 ops x 4,050 tiles) | 89,100 / 89,100 | 89,100 / 89,100 |
+| Tiles with identical int8 logits | 4,050 / 4,050 | 4,050 / 4,050 |
+| Tiles with identical int32 head accumulators | 4,050 / 4,050 | 4,050 / 4,050 |
+| Test accuracy | 98.42 % | 98.42 % |
+
+Requirement E1 is met. Per-layer equality on the full set is checked through the CRC-32 of each op output (`apps/tq_run.c` writes them, `scripts/check_bitexact.py` recomputes them from the reference), because the raw activations would weigh about 2.4 GB. In CI, the first 8 test tiles are also compared byte for byte, layer by layer, on x86, under ASan/UBSan, and on aarch64 under QEMU.
+
+To check the tests themselves, I broke the engine on purpose: replacing the padding value by 0 makes the hand-computed kernel test print `obtenu=30 attendu=18` (30 is the value I had predicted for that bug), and the layer-by-layer test points at op 1, the first convolution, as the first wrong layer. Adding one `malloc` call to `engine.c` fails the allocation check.
 
 ## Milestone 1: an integer reference I can trust
 
@@ -42,8 +63,8 @@ Reading the graph and measuring changed three design decisions. They are listed 
 
 ## Tests
 
+- `ctest`: 7 tests (CRC-32, build info, requantization, every kernel on hand-computed cases, the model loader against corrupted files, layer-by-layer vectors, no allocation in inference).
 - `pytest`: 50 tests. Each op on hand-sized inputs with the arithmetic in a comment, including the classic bug of padding with 0 instead of the input zero-point (injecting that bug on purpose fails 3 tests, with logits 199 LSB off). The blob is checked for round trip, CRC, alignment and reproducibility. The reference is checked against ORT on 32 real test tiles.
-- `ctest`: the C side (so far only the CRC-32 used by the model loader).
 - CI on every push: Python tests, x86 C build plus ASan/UBSan, and an aarch64 Cortex-A76 cross-build run under QEMU.
 
 Every failing check prints `ECHEC <name>: obtenu=<value> attendu=<value>`.
@@ -58,14 +79,17 @@ python scripts/extract_model.py                         # models/cnn_scratch.tq
 python scripts/eval_reference.py --out results/pc/m1_reference.json
 python scripts/plot_m1.py
 python -m pytest
-cmake -S . -B build && cmake --build build && ctest --test-dir build
+python scripts/gen_vectors.py --tiles tests/data/test_tiles_32.npz --out build/vectors.bin
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTQ_VECTORS=$PWD/build/vectors.bin
+cmake --build build && ctest --test-dir build
+python scripts/check_bitexact.py --runner build/tq_run --out results/pc/m2_bitexact_O3.json
 ```
 
 The test tiles are decoded once into `data/test_tiles.npz` (SHA-256 `355d91e5...`, recorded in every result) and copied as-is to the Pi later, so both machines see the same input bytes whatever their JPEG decoder.
 
 ## Next
 
-Milestone 2: the C engine in plain scalar code, matching this reference byte for byte on all 4,050 tiles.
+Milestone 3: first measurements on the Raspberry Pi 5. PyTorch FP32, ONNX Runtime FP32 and int8, and this scalar engine, under the protocol of the spec. The engine is expected to be far behind ONNX Runtime at this point; the gap is what milestones 4 to 6 work on.
 
 ## Model and data
 
