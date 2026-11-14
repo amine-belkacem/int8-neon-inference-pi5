@@ -16,4 +16,4 @@ out/
 *.swp
 
 # EuroSAT data is downloaded by a script, never committed
-data/
+/data/

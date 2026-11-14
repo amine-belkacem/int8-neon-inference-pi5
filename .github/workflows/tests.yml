@@ -13,6 +13,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
+      - run: pip install -e . --no-deps
+      - name: CPU flags (explains which ONNX Runtime x86 kernel runs)
+        run: grep -m1 -o -w -E 'avx512_vnni|avx_vnni' /proc/cpuinfo || echo "no VNNI"
       - run: python -m pytest -v
 
   c-x86:

@@ -1,0 +1,104 @@
+{
+  "milestone": 1,
+  "n_tiles": 4050,
+  "tiles_sha256": "355d91e57c79a86ecb67f978d16993d05d07c28fc94c7a99c62c76ed0907b459",
+  "models": {
+    "int8": "d2daa4c68730b73e51a0411e0fcbc8a7353f87d30a53048b204d625df9f8e5e8",
+    "fp32": "a13dfabefd3be2a4cb3c365ba32c2aedef1fd73aaa4f22b43980013096ff5a1f"
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 3 7320U with Radeon Graphics",
+    "machine": "AMD64",
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "numpy": "2.5.4",
+    "onnxruntime": "1.32.0"
+  },
+  "accuracy": {
+    "ort_fp32": 0.9869135802469136,
+    "ort_int8_no_optimisation": 0.9841975308641975,
+    "ort_int8_default": 0.9839506172839506,
+    "golden_int8_logits": 0.9841975308641975,
+    "golden_int32_head": 0.9849382716049383,
+    "golden_x86_pair_saturation": 0.9839506172839506
+  },
+  "argmax_ties": {
+    "golden_int8_logits": 6,
+    "ort_int8_default": 5
+  },
+  "top1_agreement": {
+    "golden_vs_ort_no_optimisation": 1.0,
+    "golden_vs_ort_default": 0.9975308641975309,
+    "golden_vs_fp32": 0.9967901234567901
+  },
+  "logit_lsb_difference": {
+    "golden_vs_ort_no_optimisation": {
+      "max_lsb": 1,
+      "identical_fraction": 0.9990123456790123,
+      "histogram": {
+        "0": 40460,
+        "1": 40
+      },
+      "n_values": 40500
+    },
+    "golden_vs_ort_default": {
+      "max_lsb": 50,
+      "identical_fraction": 0.7337530864197531,
+      "histogram": {
+        "0": 29717,
+        "1": 5289,
+        "2": 1622,
+        "3": 1021,
+        "4": 679,
+        "5": 471,
+        "6": 400,
+        "7": 288,
+        "8": 192,
+        "9": 135,
+        "10": 122,
+        "11": 91,
+        "12": 71,
+        "13": 64,
+        "14": 59,
+        "15": 38,
+        "16": 26,
+        "17": 27,
+        "18": 28,
+        "19": 21,
+        "20": 27,
+        "21": 15,
+        "22": 9,
+        "23": 11,
+        "24": 12,
+        "25": 12,
+        "26": 6,
+        "27": 7,
+        "28": 8,
+        "29": 2,
+        "30": 5,
+        "31": 3,
+        "32": 3,
+        "33": 6,
+        "34": 3,
+        "35": 2,
+        "37": 1,
+        "38": 2,
+        "39": 3,
+        "42": 1,
+        "50": 1
+      },
+      "n_values": 40500
+    },
+    "golden_x86_pair_saturation_vs_ort_default": {
+      "max_lsb": 3,
+      "identical_fraction": 0.9994320987654322,
+      "histogram": {
+        "0": 40477,
+        "1": 19,
+        "2": 2,
+        "3": 2
+      },
+      "n_values": 40500
+    }
+  }
+}

@@ -34,7 +34,7 @@ The Pi 5 has four Cortex-A76 cores (Armv8.2-A). They have `SDOT` (four int8 x in
 | E1 | Scalar C engine matches the Python integer reference | 0 differing bytes, layer by layer and on the logits, on all 4,050 test tiles |
 | E2 | NEON engine matches the scalar engine | 0 differing bytes on the 4,050 tiles and on randomised shapes with channel tails |
 | E3 | Quantization costs little accuracy | int8 engine accuracy >= FP32 - 0.5 point, i.e. >= 98.19 % |
-| E4 | Consistent with ONNX Runtime int8 | Same top-1 class on >= 99.5 % of tiles; logit difference histogram in LSB published |
+| E4 | Consistent with ONNX Runtime int8 (on the Pi) | Same top-1 class on >= 99.5 % of tiles; logit difference histogram in LSB published |
 | E5 | NEON gain over truly scalar C, 1 core | Measured and published; target >= 10x |
 | E6 | Against ONNX Runtime int8 | NEON 1 thread p50 <= 1.5x ORT int8 1 thread (stretch: faster). Same comparison at 4 threads |
 | E7 | Efficiency | Fraction of the measured SDOT peak reached by each layer, published; target >= 30 % on the 3x3 convolutions |
@@ -68,7 +68,7 @@ E5 to E7 are estimates made before measuring anything. If I miss one, the README
  per-layer test vectors                    --->         [Conv+ReLU+requant] x2 -> MaxPool  (x4)
                                                         -> GAP + requant -> Linear -> int32 logits
                                                              |
-                                                    kernels: scalar | NEON (SDOT, SQRDMULH)
+                                                    kernels: scalar | NEON (SDOT, SMULL/SRSHL)
                                                              + persistent thread pool
                                                              v
                                                         C benchmark + ctypes binding (Python)
@@ -83,8 +83,8 @@ Compared configurations: PyTorch FP32, ONNX Runtime FP32, ONNX Runtime int8, my 
 | Quantization parameters | Reuse the scales and zero-points of the ONNX int8 model | My own PTQ would mix two effects. With identical scales, any gap with ORT comes from the arithmetic alone |
 | Activation type | Signed int8: ORT's uint8 minus 128, which is exact | `UDOT` would need the weights shifted to unsigned; `USDOT` (signed x unsigned) is i8mm, absent on the A76 |
 | Zero-point | `zp_x * sum(w)` folded into the bias at load time; **padding uses zp_x, not 0** | Subtracting zp_x inside every MAC is slow. Padding with 0 is the classic bug, and a test exists only to catch it |
-| Requantization | Integer only: Q31 multiplier and rounding right shift (gemmlowp / TFLite style) | Float requantization would also be exact, but an integer-only pipeline carries over unchanged to a microcontroller without FPU or to VHDL, and NEON has the exact instructions (`SQRDMULH`, `SRSHL`) |
-| Max pool | Directly on int8, no requantization | Requantization is monotonic, so max commutes with it |
+| Requantization | Integer only: Q31 multiplier, 64-bit product, **one** rounding shift (ties up). *Changed in M1, see below* | Float requantization would also be exact, but an integer-only pipeline carries over unchanged to a microcontroller without FPU or to VHDL. The two-step `SQRDMULH` + rounding shift was my first plan; it rounds twice |
+| Max pool | Directly on int8 conv output, ReLU and requantization after it | Dequantization and ReLU are both non-decreasing, so max commutes with them |
 | Layout | NHWC | `SDOT` wants four consecutive bytes along the reduction axis, which is the channel axis |
 | Convolution | im2col + GEMM first, then implicit GEMM as a measured optimisation | Winograd grows values in its transforms, overflows int8 and breaks bit-exactness |
 | Scalar baseline | Built with `-O2 -fno-tree-vectorize`; the `-O3` auto-vectorised build is reported separately | Otherwise gcc already vectorises part of the "scalar" code and the NEON gain is meaningless |
@@ -92,6 +92,33 @@ Compared configurations: PyTorch FP32, ONNX Runtime FP32, ONNX Runtime int8, my 
 | Language and build | C11, CMake, ctest | C++ or Rust add nothing here and sit further from the registers |
 | Threads | Persistent pthread pool, split over output channels | Spawning threads per inference costs about as much as the inference |
 | Memory | One arena allocated once, buffer plan computed at load time | Per-layer `malloc` gives unstable latency and a harder-to-explain RSS |
+
+## Changes after milestone 1
+
+I wrote the sections above before opening the ONNX graph. Reading it, and
+measuring, changed three things. The requirements and pass criteria did not
+change.
+
+1. **Every conv output is quantized twice.** The QDQ graph quantizes the conv
+   output (with a non-zero zero-point, since it can be negative), then
+   quantizes again after ReLU, or after ReLU and max pooling, with another
+   scale. So "Conv + ReLU + requant" is two integer requantizations, not one.
+   The engine may still do both in registers without writing the middle
+   tensor, but it has to do both roundings to match the reference. The op list
+   is in `tools/tinyq/ops.py` and comes out of `tools/tinyq/extract.py`.
+2. **Single rounding instead of SQRDMULH + shift.** With M = 0.25 and x = 5,
+   the two-step version gives 2, while 1.25 rounds to 1. The error can reach
+   0.75 LSB on small multipliers (the ReLU and GAP steps have multipliers
+   between 0.2 and 2). The reference now computes (x * m0 + 2^(s-1)) >> s
+   with a 64-bit product. NEON can do the same with `SMULL` and a 64-bit
+   `SRSHL`; requantization is a handful of instructions per output against
+   288 to 2,304 MACs, so the extra cost should not show.
+3. **"ONNX Runtime int8" is not one thing.** On my x86 PC (AVX2, no VNNI),
+   ORT's optimised `QLinearConv` adds pairs of u8 x s8 products with
+   `VPMADDUBSW`, which saturates at int16. My reference with that saturation
+   added matches ORT's optimised output bit for bit; without it, ORT with
+   graph optimisations off matches my reference within 1 LSB. The ARM build
+   on the Pi uses different kernels, so E4 is judged there, in milestone 3.
 
 ## Measurement protocol (Pi 5)
 

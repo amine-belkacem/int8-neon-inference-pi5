@@ -9,5 +9,15 @@
     "checkpoint_test_accuracy_fp32": 0.9869135802469136,
     "quantization": "ONNX Runtime static QDQ: weights int8 per channel, activations uint8 per tensor, 500 calibration tiles",
     "dataset": "EuroSAT RGB (Helber et al., 2019), MIT license"
+  },
+  "cnn_scratch_fp32.onnx": {
+    "bytes": 4705601,
+    "sha256": "a13dfabefd3be2a4cb3c365ba32c2aedef1fd73aaa4f22b43980013096ff5a1f",
+    "source_repository": "https://github.com/amine-belkacem/eurosat-onboard-transfer",
+    "source_commit": "368415c7b63996b5316bc60b7802c6deeb4d82c3",
+    "source_path": "deploy/onnx/cnn_scratch_fp32.onnx",
+    "checkpoint": "cnn_scratch_pct100_seed0.pt",
+    "note": "Same checkpoint as the int8 model, exported before quantization. Used as the FP32 accuracy reference.",
+    "dataset": "EuroSAT RGB (Helber et al., 2019), MIT license"
   }
 }

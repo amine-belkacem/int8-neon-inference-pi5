@@ -1,5 +1,9 @@
-# Milestone 0 needs only the test runner and the build tools.
-# onnx, onnxruntime and numpy arrive with milestone 1, pinned at that point.
+# Versions I ran milestone 1 with (Python 3.12). The Pi side gets its own file later.
 pytest==9.2.0
 cmake==4.4.5
 ninja==1.13.2
+numpy==2.5.4
+onnx==1.23.2
+onnxruntime==1.32.0
+pillow==13.0.0
+matplotlib==3.11.2
