@@ -134,6 +134,28 @@ change.
    Byte-for-byte comparison is still done on the first tiles in CI
    (`test_vectors`).
 
+## Changes after milestone 3
+
+6. **E4 is met on the Pi, and the x86 surprise does not carry over.** With
+   its default optimisations, ONNX Runtime 1.32.0 on the Cortex-A76 gives the
+   same top-1 as my reference on 4,050 / 4,050 tiles, and 99.96 % of the
+   int8 logits are identical (15 of 40,500 off by 1 LSB). The 50-LSB gaps of
+   the x86 PC came from `VPMADDUBSW` saturation, which the ARM kernels do not
+   have. Both builds of my engine are bit-exact on the Pi as well.
+7. **Peak memory comes from `VmHWM`, not `getrusage`** (see the protocol
+   below): the first quick run on the Pi reported 83.6 MB for the C engine,
+   which was its Python parent's peak. Measured properly, it is 3.6 MB.
+8. **PyTorch on the Pi comes from the CPU-only index** (`torch==2.15.0+cpu`).
+   The aarch64 wheel on PyPI now pulls in several GB of NVIDIA CUDA
+   libraries, useless on a Pi and impossible to download over a phone
+   connection.
+9. **What the targets now mean in numbers.** ONNX Runtime int8 runs one tile
+   in 5.25 ms on one core (40.2 GMAC/s). E6 (NEON at most 1.5x slower)
+   therefore asks for <= 7.9 ms, about 27 GMAC/s. E5 (>= 10x over the scalar
+   153.1 ms) asks for <= 15.3 ms. gcc -O3 already reaches 36.9 ms (4.2x) by
+   auto-vectorising the scalar code, so the hand-written kernels have to beat
+   the compiler by about 5x, not just exist.
+
 ## Measurement protocol (Pi 5)
 
 - CPU governor `performance`, active cooler.
@@ -142,7 +164,7 @@ change.
 - 3 independent processes per configuration; I report the median of the p50 and p95 values and their spread.
 - 1 thread and 4 threads.
 - CPU temperature and clock logged; a run is rejected above 80 °C or if throttling is reported.
-- Peak RSS from `getrusage`.
+- Peak RSS from `VmHWM` in `/proc/self/status`, for C and Python alike. (`getrusage` was the first choice, but on Linux `ru_maxrss` survives `exec()`, so a C benchmark started from Python reported the Python parent's peak: 83.6 MB instead of its own, seen in the first quick run on the Pi.)
 - Python call overhead (ORT, PyTorch, ctypes) measured on an empty call and published.
 - No timing in CI: CI only checks correctness.
 

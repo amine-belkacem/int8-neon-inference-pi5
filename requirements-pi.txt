@@ -1,6 +1,11 @@
 # Raspberry Pi 5 (aarch64). Same versions as on the PC, so the ONNX Runtime
 # numbers differ only by the hardware kernels, not by the release.
+#
+# PyTorch comes from its CPU-only index: the aarch64 wheel on PyPI pulls in the
+# NVIDIA CUDA libraries (several GB) that a Raspberry Pi cannot use.
+--extra-index-url https://download.pytorch.org/whl/cpu
 numpy==2.5.4
 onnx==1.23.2
 onnxruntime==1.32.0
-torch==2.15.0
+torch==2.15.0+cpu
+pytest==9.2.0

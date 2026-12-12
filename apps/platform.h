@@ -30,7 +30,7 @@ static inline long tq_peak_rss_kb(void)
     return -1;
 }
 #else
-#include <sys/resource.h>
+#include <string.h>
 #include <time.h>
 
 static inline uint64_t tq_now_ns(void)
@@ -40,14 +40,30 @@ static inline uint64_t tq_now_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 
-/* Peak resident set size of this process in kB (Linux reports ru_maxrss in kB). */
+/*
+ * Peak resident set size of this process in kB: VmHWM from /proc/self/status,
+ * the same counter the Python side reads. Not getrusage(): on Linux ru_maxrss
+ * survives exec(), so a benchmark started from Python would report the peak of
+ * the Python parent (about 80 MB with the test tiles loaded), not its own.
+ */
 static inline long tq_peak_rss_kb(void)
 {
-    struct rusage ru;
-    if (getrusage(RUSAGE_SELF, &ru) != 0) {
+    char line[128];
+    long kb = -1;
+    FILE *f = fopen("/proc/self/status", "r");
+    if (f == NULL) {
         return -1;
     }
-    return ru.ru_maxrss;
+    while (fgets(line, sizeof line, f) != NULL) {
+        if (strncmp(line, "VmHWM:", 6) == 0) {
+            if (sscanf(line + 6, "%ld", &kb) != 1) {
+                kb = -1;
+            }
+            break;
+        }
+    }
+    fclose(f);
+    return kb;
 }
 #endif
 

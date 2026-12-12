@@ -11,7 +11,7 @@
  * SAMPLE_EVERY runs; scripts/bench_pi.py decides whether the run is valid.
  */
 
-/* clock_gettime and getrusage are POSIX, not ISO C11: ask for them explicitly. */
+/* clock_gettime is POSIX, not ISO C11: ask for it explicitly. */
 #define _POSIX_C_SOURCE 200809L
 
 #include <stdio.h>

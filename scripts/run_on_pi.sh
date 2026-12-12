@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Milestone 3 on the Raspberry Pi 5: build, check, measure, pack the results.
 #
-#   bash scripts/run_on_pi.sh            # everything (about 1 to 1.5 hours)
+#   bash scripts/run_on_pi.sh            # everything (about 40 minutes, plus the first pip install)
 #   bash scripts/run_on_pi.sh --quick    # 1 repetition x 50 runs, to check the setup (~5 min)
 #
 # Run it from the repository root, with data/test_tiles.npz copied from the PC.
