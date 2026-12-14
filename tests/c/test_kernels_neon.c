@@ -77,11 +77,23 @@ static void fill_int8(int8_t *p, size_t n)
     }
 }
 
+/* Shifts from the extremes the parser allows down to min_shift. min_shift 1
+ * mixes both requantization paths; 32 sends every block through the fast one. */
+static int32_t random_shift_from(int32_t min_shift)
+{
+    const uint32_t r = rng_u32() % 10;
+    if (r == 0) {
+        return min_shift;
+    }
+    if (r == 1) {
+        return 62;
+    }
+    return rng_range(min_shift > 8 ? min_shift : 8, 45);
+}
+
 static int32_t random_shift(void)
 {
-    /* Mostly realistic shifts, plus the extremes the parser allows. */
-    const uint32_t r = rng_u32() % 10;
-    return r == 0 ? 1 : r == 1 ? 62 : rng_range(8, 45);
+    return random_shift_from(1);
 }
 
 static int32_t random_m0(void)
@@ -174,14 +186,16 @@ static void test_hand_rounding_ties_up(void)
 static void test_hand_pack_layout(void)
 {
     /* Cin = 1, Cout = 1, weights 1..9. K = 9 -> Kp = 16, one block of 16
-     * channels. Header: bias, m0, round, -shift for channel 0, then
-     * w[k4][v][i][kk]; channel 0 is v = 0, i = 0, so its k values 4*k4 + kk
-     * sit at byte 64*k4 + kk: [1 2 3 4] at 0, [5 6 7 8] at 64, [9 0 0 0] at 128.
-     * Channels 1..15 do not exist and must be all zeros. */
+     * channels. Header (512 bytes) for channel 0: bias at 0, m0 at 64,
+     * -(shift - 31) at 128, the "all shifts >= 32" flag at 192, 2^(shift-1)
+     * at 256, -shift at 384. Then w[k4][v][i][kk]; channel 0 is v = 0, i = 0,
+     * so its k values 4*k4 + kk sit at byte 64*k4 + kk: [1 2 3 4] at 0,
+     * [5 6 7 8] at 64, [9 0 0 0] at 128. Channels 1..15 do not exist and must
+     * be all zeros. */
     const int8_t w[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
     const int32_t bias[1] = {-7}, m0[1] = {ONE_M0 + 3}, sh[1] = {33};
-    const tq_op op = conv_op(w, bias, m0, sh, 1, 1, 1, 1, 0, 0);
-    TQ_CHECK_EQ_INT("pack taille", tq_conv3x3_neon_packed_bytes(&op), 384 + 16 * 16);
+    tq_op op = conv_op(w, bias, m0, sh, 1, 1, 1, 1, 0, 0);
+    TQ_CHECK_EQ_INT("pack taille", tq_conv3x3_neon_packed_bytes(&op), 512 + 16 * 16);
     TQ_CHECK_EQ_INT("pack scratch", tq_conv3x3_neon_scratch_bytes(&op), 4 * 16);
     int8_t *p = (int8_t *)tq_alloc_aligned(tq_conv3x3_neon_packed_bytes(&op));
     if (p == NULL) {
@@ -189,17 +203,21 @@ static void test_hand_pack_layout(void)
         exit(1);
     }
     tq_conv3x3_neon_pack(&op, p);
-    int32_t b0, m00;
+    int32_t b0, m00, e0, fast;
     int64_t r0, s0;
     memcpy(&b0, p, 4);
     memcpy(&m00, p + 64, 4);
-    memcpy(&r0, p + 128, 8);
-    memcpy(&s0, p + 256, 8);
+    memcpy(&e0, p + 128, 4);
+    memcpy(&fast, p + 192, 4);
+    memcpy(&r0, p + 256, 8);
+    memcpy(&s0, p + 384, 8);
     TQ_CHECK_EQ_INT("pack biais", b0, -7);
     TQ_CHECK_EQ_INT("pack m0", m00, ONE_M0 + 3);
+    TQ_CHECK_EQ_INT("pack -(shift - 31)", e0, -2);
+    TQ_CHECK_EQ_INT("pack chemin rapide (shift 33)", fast, 1);
     TQ_CHECK_EQ_INT("pack arrondi 2^32", r0, 4294967296LL);
     TQ_CHECK_EQ_INT("pack -shift", s0, -33);
-    const int8_t *wp = p + 384;
+    const int8_t *wp = p + 512;
     const int8_t exp_k[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0};
     for (int k = 0; k < 12; ++k) {
         TQ_CHECK_EQ_INT("pack poids canal 0", wp[64 * (k / 4) + k % 4], exp_k[k]);
@@ -211,6 +229,13 @@ static void test_hand_pack_layout(void)
         }
     }
     TQ_CHECK_EQ_INT("pack canaux inexistants a zero", nonzero_elsewhere, 0);
+
+    /* A shift of 31 rules out the fast path for the whole block. */
+    const int32_t sh31[1] = {31};
+    op.shift_pc = sh31;
+    tq_conv3x3_neon_pack(&op, p);
+    memcpy(&fast, p + 192, 4);
+    TQ_CHECK_EQ_INT("pack chemin 64 bits (shift 31)", fast, 0);
     tq_free_aligned(p);
 }
 
@@ -227,15 +252,57 @@ static void test_hand_relu_requant(void)
     op.zp_out = -128;
     op.m0 = HALF_M0;
     op.shift = 31;
-    int8_t in[19], out[19];
+    int8_t in[19], out[19], lut[TQ_RELU_LUT_BYTES];
     const int8_t pattern[3] = {-5, 9, 20}, expected[3] = {-128, -128, -122};
     for (int i = 0; i < 19; ++i) {
         in[i] = pattern[i % 3];
     }
-    tq_relu_requant_neon(&op, in, out);
+    tq_relu_requant_neon_build_lut(&op, lut);
+    /* Entry i is the output for input i - 128: -128 (entry 0) and 9 (entry 137)
+     * give ReLU(<= 0) -> 0 -> -128; 20 (entry 148) gives -122; 127 (entry 255):
+     * (127 - 9) * 0.5 = 59 -> -69. */
+    TQ_CHECK_EQ_INT("table relu [0]", lut[0], -128);
+    TQ_CHECK_EQ_INT("table relu [137]", lut[137], -128);
+    TQ_CHECK_EQ_INT("table relu [148]", lut[148], -122);
+    TQ_CHECK_EQ_INT("table relu [255]", lut[255], -69);
+    tq_relu_requant_neon(&op, lut, in, out);
     for (int i = 0; i < 19; ++i) {
         TQ_CHECK_EQ_INT("neon relu requant", out[i], expected[i % 3]);
     }
+}
+
+static void test_hand_relu_all_inputs(void)
+{
+    /* All 256 int8 inputs in one buffer, so the TBL lookup goes through each of
+     * its four 64-byte quarters. zp_in -1, M = 1 (m0 2^30, shift 30), zp_out
+     * -100: output = clamp(max(x + 1, 0) - 100) = -100 for x <= -1, x - 99
+     * above, saturating at 127 from x = 226 on, which int8 never reaches. */
+    tq_op op;
+    memset(&op, 0, sizeof op);
+    op.in_h = op.in_w = 1;
+    op.in_c = op.out_c = 256;
+    op.zp_in = -1;
+    op.zp_out = -100;
+    op.m0 = ONE_M0;
+    op.shift = 30;
+    int8_t in[256], out[256], lut[TQ_RELU_LUT_BYTES];
+    for (int i = 0; i < 256; ++i) {
+        in[i] = (int8_t)(i - 128);
+    }
+    tq_relu_requant_neon_build_lut(&op, lut);
+    tq_relu_requant_neon(&op, lut, in, out);
+    int bad = 0;
+    for (int i = 0; i < 256; ++i) {
+        const int x = i - 128;
+        const int expected = x <= -1 ? -100 : x - 99;
+        if (out[i] != expected) {
+            if (bad == 0) {
+                TQ_CHECK_EQ_INT("neon relu 256 entrees", out[i], expected);
+            }
+            ++bad;
+        }
+    }
+    TQ_CHECK_EQ_INT("neon relu 256 entrees ecarts", bad, 0);
 }
 
 static void test_hand_maxpool(void)
@@ -262,10 +329,11 @@ static void test_hand_maxpool(void)
 
 /* ------------------------------------------------- NEON against scalar */
 
-static void test_random_conv(void)
+static void test_random_conv(int32_t min_shift)
 {
     static const int hw[][2] = {{1, 1}, {1, 3}, {2, 2}, {3, 5}, {4, 4}, {5, 1}, {8, 8}};
-    static const int cins[] = {1, 2, 3, 4, 5, 8, 16, 17, 32, 64};
+    /* multiples of 16 take the implicit-GEMM path, the others im2col */
+    static const int cins[] = {1, 2, 3, 4, 5, 8, 16, 17, 32, 48, 64};
     static const int couts[] = {1, 4, 15, 16, 17, 32, 48};
     int cases = 0, bad_cases = 0;
 
@@ -290,7 +358,7 @@ static void test_random_conv(void)
                 for (int o = 0; o < cout; ++o) {
                     bias[o] = rng_range(-(1 << 20), 1 << 20);
                     m0[o] = random_m0();
-                    sh[o] = random_shift();
+                    sh[o] = random_shift_from(min_shift);
                 }
                 const tq_op op = conv_op(wt, bias, m0, sh, h, w, cin, cout, rng_range(-128, 127),
                                          rng_range(-128, 127));
@@ -316,7 +384,8 @@ static void test_random_conv(void)
             }
         }
     }
-    printf("conv aleatoire: %d/%d formes identiques au scalaire\n", cases - bad_cases, cases);
+    printf("conv aleatoire (shift >= %d): %d/%d formes identiques au scalaire\n", (int)min_shift,
+           cases - bad_cases, cases);
     TQ_CHECK_EQ_INT("neon conv formes identiques", bad_cases, 0);
 }
 
@@ -343,7 +412,9 @@ static void test_random_relu_requant(void)
             op.m0 = random_m0();
             op.shift = random_shift();
             tq_relu_requant_scalar(&op, in, ref);
-            tq_relu_requant_neon(&op, in, got);
+            int8_t lut[TQ_RELU_LUT_BYTES];
+            tq_relu_requant_neon_build_lut(&op, lut);
+            tq_relu_requant_neon(&op, lut, in, got);
             for (int i = 0; i < n; ++i, ++total) {
                 if (got[i] != ref[i]) {
                     if (bad == 0) {
@@ -400,8 +471,10 @@ int main(void)
     test_hand_rounding_ties_up();
     test_hand_pack_layout();
     test_hand_relu_requant();
+    test_hand_relu_all_inputs();
     test_hand_maxpool();
-    test_random_conv();
+    test_random_conv(1);  /* blocks with a shift below 32 take the 64-bit path */
+    test_random_conv(32); /* every block on the fast path */
     test_random_relu_requant();
     test_random_maxpool();
     return tq_check_report("test_kernels_neon");

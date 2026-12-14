@@ -66,8 +66,9 @@ typedef struct {
     const tq_model *model;
     int8_t *buf[2]; /* ping-pong activation buffers inside the arena */
     /* NEON build only (NULL otherwise), both inside the arena and filled by
-     * tq_engine_init: conv weights and requantization constants re-laid out
-     * for the SDOT kernel, one block per conv op, and the im2col scratch. */
+     * tq_engine_init: per op, the conv weights and requantization constants
+     * re-laid out for the SDOT kernel, or the 256-byte ReLU-requant table;
+     * and the conv scratch (padding row or im2col rows). */
     int8_t *scratch;
     const int8_t *packed[TQ_MAX_OPS];
 } tq_engine;

@@ -43,15 +43,25 @@ size_t tq_max_activation_bytes(const tq_model *model)
 }
 
 #ifdef TQ_KERNELS_NEON
-/* Bytes of re-laid-out conv weights (all conv ops) and of the largest im2col scratch. */
+/* Per-op block written at init: re-laid-out conv weights, or a ReLU-requant table. */
+static size_t neon_packed_bytes(const tq_op *op)
+{
+    switch (op->type) {
+    case TQ_OP_CONV3X3: return align_up(tq_conv3x3_neon_packed_bytes(op));
+    case TQ_OP_RELU_REQUANT: return TQ_RELU_LUT_BYTES;
+    default: return 0;
+    }
+}
+
+/* Bytes of all per-op blocks and of the largest conv scratch. */
 static void neon_extra_bytes(const tq_model *model, size_t *packed, size_t *scratch)
 {
     *packed = 0;
     *scratch = 0;
     for (uint16_t i = 0; i < model->n_ops; ++i) {
         const tq_op *op = &model->ops[i];
+        *packed += neon_packed_bytes(op);
         if (op->type == TQ_OP_CONV3X3) {
-            *packed += align_up(tq_conv3x3_neon_packed_bytes(op));
             const size_t s = tq_conv3x3_neon_scratch_bytes(op);
             if (s > *scratch) {
                 *scratch = s;
@@ -91,13 +101,18 @@ tq_status tq_engine_init(tq_engine *engine, const tq_model *model, void *arena, 
     }
 #ifdef TQ_KERNELS_NEON
     p += 2 * act;
+    /* Load time: the only place weights are re-laid out and tables are built. */
     for (uint16_t i = 0; i < model->n_ops; ++i) {
         const tq_op *op = &model->ops[i];
         if (op->type == TQ_OP_CONV3X3) {
-            tq_conv3x3_neon_pack(op, p); /* load time: this is the only place weights are re-laid out */
-            engine->packed[i] = p;
-            p += align_up(tq_conv3x3_neon_packed_bytes(op));
+            tq_conv3x3_neon_pack(op, p);
+        } else if (op->type == TQ_OP_RELU_REQUANT) {
+            tq_relu_requant_neon_build_lut(op, p);
+        } else {
+            continue;
         }
+        engine->packed[i] = p;
+        p += neon_packed_bytes(op);
     }
     engine->scratch = p;
 #endif
@@ -123,7 +138,7 @@ tq_status tq_run(const tq_engine *engine, const uint8_t *tile, int8_t *logits, i
         case TQ_OP_INPUT_LUT: tq_input_lut_scalar(op, tile, out); break;
 #ifdef TQ_KERNELS_NEON
         case TQ_OP_CONV3X3: tq_conv3x3_neon(op, engine->packed[i], engine->scratch, in, out); break;
-        case TQ_OP_RELU_REQUANT: tq_relu_requant_neon(op, in, out); break;
+        case TQ_OP_RELU_REQUANT: tq_relu_requant_neon(op, engine->packed[i], in, out); break;
         case TQ_OP_MAXPOOL2X2: tq_maxpool2x2_neon(op, in, out); break;
 #else
         case TQ_OP_CONV3X3: tq_conv3x3_scalar(op, in, out); break;

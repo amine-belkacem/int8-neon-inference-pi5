@@ -10,7 +10,7 @@
  * not the 50 MB test set. The CPU temperature and clock are sampled every
  * SAMPLE_EVERY runs; scripts/bench_pi.py decides whether the run is valid.
  *
- * After the timed runs, PROFILE_RUNS more inferences go through the op hook,
+ * After the timed runs, min(runs, PROFILE_RUNS) more inferences go through the op hook,
  * which stamps the clock after each op: the median time of each op gives the
  * per-layer throughput (requirement E7). These runs are not in latencies_ms.
  */
@@ -100,6 +100,12 @@ static uint8_t *read_tiles(const char *path, size_t tile_bytes, size_t n_tiles)
     return buf;
 }
 
+/* At most PROFILE_RUNS, and never more than the timed runs (keeps smoke tests under QEMU short). */
+static long profile_runs(long runs)
+{
+    return runs < PROFILE_RUNS ? runs : PROFILE_RUNS;
+}
+
 static int write_json(const char *path, const tq_model *model, size_t arena, long warmup, long runs,
                       long n_tiles, const double *lat_ms, const long *temp, const long *freq, long n_samples,
                       long rss_loaded_kb, long rss_peak_kb, const double *op_ms)
@@ -110,8 +116,8 @@ static int write_json(const char *path, const tq_model *model, size_t arena, lon
     }
     fprintf(f, "{\n  \"engine\": \"tinyq\",\n  \"build_target\": \"%s\",\n  \"build_flags\": \"%s\",\n",
             tq_build_target(), TQ_BUILD_FLAGS);
-    fprintf(f, "  \"kernels\": \"%s\",\n  \"profile_runs\": %d,\n  \"op_types\": [", tq_kernels_name(),
-            PROFILE_RUNS);
+    fprintf(f, "  \"kernels\": \"%s\",\n  \"profile_runs\": %ld,\n  \"op_types\": [", tq_kernels_name(),
+            profile_runs(runs));
     for (int i = 0; i < model->n_ops; ++i) {
         fprintf(f, "%s\"%s\"", i ? ", " : "", tq_op_type_name(model->ops[i].type));
     }
@@ -210,7 +216,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "out of memory\n");
         return 1;
     }
-    profile_ops(&engine, tiles, tile_bytes, n_tiles, PROFILE_RUNS, work, op_ms);
+    profile_ops(&engine, tiles, tile_bytes, n_tiles, profile_runs(runs), work, op_ms);
     free(work);
     if (!write_json(argv[3], &model, arena_size, warmup, runs, n_tiles, lat_ms, temp, freq, s, rss_loaded_kb,
                     rss_peak_kb, op_ms)) {

@@ -32,13 +32,17 @@ void tq_linear_scalar(const tq_op *op, const int8_t *in, int8_t *out, int32_t *a
  *
  * The convolution reads its weights from a block written once by
  * tq_conv3x3_neon_pack (at engine init, inside the arena), and uses a scratch
- * buffer of tq_conv3x3_neon_scratch_bytes for im2col.
+ * buffer of tq_conv3x3_neon_scratch_bytes (padding row or im2col rows).
+ * ReLU-requant reads a 256-byte table written once by
+ * tq_relu_requant_neon_build_lut.
  */
+#define TQ_RELU_LUT_BYTES 256
 size_t tq_conv3x3_neon_packed_bytes(const tq_op *op);
 size_t tq_conv3x3_neon_scratch_bytes(const tq_op *op);
 void tq_conv3x3_neon_pack(const tq_op *op, int8_t *packed);
 void tq_conv3x3_neon(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out);
-void tq_relu_requant_neon(const tq_op *op, const int8_t *in, int8_t *out);
+void tq_relu_requant_neon_build_lut(const tq_op *op, int8_t lut[TQ_RELU_LUT_BYTES]);
+void tq_relu_requant_neon(const tq_op *op, const int8_t *lut, const int8_t *in, int8_t *out);
 void tq_maxpool2x2_neon(const tq_op *op, const int8_t *in, int8_t *out);
 #endif
 

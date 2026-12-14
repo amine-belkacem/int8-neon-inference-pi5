@@ -182,6 +182,39 @@ change.
     MACs per output. That layer, and the separate ReLU-requant passes (7 %
     of the time), are what milestone 5 works on.
 
+## Changes after milestone 5
+
+13. **ReLU-requant is a table, not fused into the convolution.** I had
+    planned to fuse it into the conv that feeds it. That would have removed
+    the conv's output from the op list, and with it the layer-by-layer
+    check of that output. ReLU-requant has only 256 possible inputs, so the
+    engine builds a 256-byte table per op at init, with the scalar
+    `tq_requant` (bit-exact by construction), and applies it with four
+    `TBL`/`TBX` lookups per 16 bytes. The 7 passes went from 0.32 to
+    0.11 ms and every op output can still be checked.
+14. **Implicit GEMM when Cin is a multiple of 16** (every conv but the
+    first). For each of the 9 taps, each pixel gets a pointer straight into
+    the NHWC input, or into a row of zp_in outside the image. Nothing is
+    copied. The first conv keeps im2col, now copying the 3 taps of a kernel
+    row as one contiguous run.
+15. **Requantization in two 32-bit instructions when shift >= 32.** With
+    P = acc x m0 and e = shift - 31, `SQDMULH` gives hi = floor(P / 2^31),
+    and floor((P + 2^(shift-1)) / 2^shift) = (hi + 2^(e-1)) >> e, because
+    the discarded low part of P, below 2^31, can never push
+    hi + 2^(e-1) past the next multiple of 2^e. That is `SRSHL` by -e. One
+    rounding, as in the reference (`SQRDMULH` would round twice, and the
+    test that injects it fails on 5 x 0.25 = 1.25 -> 2). Every conv of this
+    model has shifts of 39 to 44; a block of 16 channels with any shift
+    below 32 keeps the 64-bit path. Block headers grow from 384 to 512
+    bytes.
+16. **Where the targets stand.** 3.58 ms per tile on one core, 59.0 GMAC/s,
+    76.8 % of the measured peak for the whole network. E5: 42.7x. E6 at
+    1 thread: 1.46x faster than ONNX Runtime int8 (5.21 ms). E7: still 7 of
+    8; the first conv went from 9 to 20 % of the peak and from 0.49 to
+    0.23 ms, but with 27 MACs per output its im2col and requantization still
+    cost more than its `SDOT`s. ONNX Runtime at 4 threads (2.34 ms) is the
+    next target: milestone 6.
+
 ## Measurement protocol (Pi 5)
 
 - CPU governor `performance`, active cooler.

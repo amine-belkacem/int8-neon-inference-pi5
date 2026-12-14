@@ -54,15 +54,18 @@ int main(int argc, char **argv)
     TQ_CHECK_EQ_INT("plus grande activation", tq_max_activation_bytes(&model), 131072);
 #ifdef TQ_KERNELS_NEON
     /* Plus the re-laid-out weights of the 8 convs. One block of 16 output
-     * channels = 384 header bytes + Kp x 16, Kp = 9 x Cin rounded up to 16:
-     *   Cin   3: Kp   32,  896 B x  2 blocks =   1,792
-     *   Cin  32: Kp  288, 4,992 B x 2 + x 4  =  29,952
-     *   Cin  64: Kp  576, 9,600 B x 4 + x 8  = 115,200
-     *   Cin 128: Kp 1152, 18,816 B x 8 + x16 = 451,584
-     *   Cin 256: Kp 2304, 37,248 B x 16      = 595,968
-     * total 1,194,496, plus the im2col scratch 4 x 2,304 = 9,216:
-     * 262,144 + 1,194,496 + 9,216 = 1,465,856. */
-    TQ_CHECK_EQ_INT("taille arene (neon)", tq_arena_bytes(&model), 1465856);
+     * channels = 512 header bytes + Kp x 16, Kp = 9 x Cin rounded up to 16:
+     *   Cin   3: Kp   32,  1,024 B x  2 blocks =   2,048
+     *   Cin  32: Kp  288,  5,120 B x 2 + x 4  =  30,720
+     *   Cin  64: Kp  576,  9,728 B x 4 + x 8  = 116,736
+     *   Cin 128: Kp 1152, 18,944 B x 8 + x 16 = 454,656
+     *   Cin 256: Kp 2304, 37,376 B x 16       = 598,016
+     * total 1,202,176. Plus one 256-byte table per ReLU-requant op (7 of
+     * them): 1,792. Plus the conv scratch: the implicit-GEMM convs need one
+     * padding row of Cin bytes (at most 256), the first conv (Cin = 3) four
+     * im2col rows of 32 bytes (128), so 256.
+     * 262,144 + 1,202,176 + 1,792 + 256 = 1,466,368. */
+    TQ_CHECK_EQ_INT("taille arene (neon)", tq_arena_bytes(&model), 1466368);
 #else
     TQ_CHECK_EQ_INT("taille arene", tq_arena_bytes(&model), 262144);
 #endif

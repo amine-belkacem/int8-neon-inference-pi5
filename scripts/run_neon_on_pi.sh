@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Milestone 4 on the Raspberry Pi 5: the NEON + SDOT engine.
+# The NEON + SDOT engine on the Raspberry Pi 5 (milestones 4 and later).
 #
-#   bash scripts/run_m4_on_pi.sh            # about 25 minutes
-#   bash scripts/run_m4_on_pi.sh --quick    # 1 repetition x 50 runs, to check the setup
+#   bash scripts/run_neon_on_pi.sh --milestone 5            # about 15 minutes
+#   bash scripts/run_neon_on_pi.sh --milestone 5 --quick    # 1 repetition x 50 runs, to check the setup
 #
+# It measures the code as it is now and writes results/pi/m<N>/, so each
+# milestone keeps its own numbers (m4/ came from the milestone 4 commit).
 # Run it from the repository root, after scripts/run_on_pi.sh has created
 # .venv-pi once, with the CPU governor set to 'performance':
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
@@ -12,16 +14,22 @@
 set -euo pipefail
 
 QUICK=0
-if [[ "${1:-}" == "--quick" ]]; then
-    QUICK=1
-fi
+M=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --quick) QUICK=1; shift ;;
+        --milestone) M="${2:-}"; shift 2 ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
 
 step() { printf '\n==== %s ====\n' "$1"; }
 fail() { printf '\nECHEC: %s\n' "$1" >&2; exit 1; }
 
+[[ "${M}" =~ ^[0-9]+$ ]] || fail "give the milestone number: --milestone 5"
 PY=.venv-pi/bin/python
-OUT=results/pi/m4
-[[ "${QUICK}" == 1 ]] && OUT=results/pi-quick/m4
+OUT="results/pi/m${M}"
+[[ "${QUICK}" == 1 ]] && OUT="results/pi-quick/m${M}"
 
 step "1/6 Checking the machine"
 [[ "$(uname -m)" == "aarch64" ]] || fail "this is $(uname -m), not aarch64"
@@ -51,12 +59,12 @@ echo "Python tests pass"
 
 step "3/6 Bit-exactness of the NEON build (4,050 tiles, 22 ops each)"
 "${PY}" scripts/check_bitexact.py --runner build-neon/tq_run --reference results/pc/golden_reference.npz \
-    --build-label "Pi 5, build-neon" --out "${OUT}/m4_bitexact_neon.json" | tail -n 1
+    --build-label "Pi 5, build-neon" --out "${OUT}/m${M}_bitexact_neon.json" | tail -n 1
 
 step "4/6 SDOT peak of one core (pinned to core 3)"
 ITERS=20000000
 [[ "${QUICK}" == 1 ]] && ITERS=2000000
-taskset -c 3 build-neon/sdot_peak "${OUT}/m4_sdot_peak.json" "${ITERS}"
+taskset -c 3 build-neon/sdot_peak "${OUT}/m${M}_sdot_peak.json" "${ITERS}"
 
 step "5/6 Latency: scalar, -O3, NEON and ONNX Runtime int8, interleaved"
 REPS=3
@@ -66,11 +74,11 @@ if [[ "${QUICK}" == 1 ]]; then
     RUNS=50
 fi
 "${PY}" scripts/bench_pi.py --novec build-novec --o3 build-o3 --neon build-neon --out-dir "${OUT}" \
-    --summary m4_summary.json --repetitions "${REPS}" --runs "${RUNS}" \
+    --summary "m${M}_summary.json" --repetitions "${REPS}" --runs "${RUNS}" \
     --only tinyq_c_novec_t1 tinyq_c_o3_t1 tinyq_c_neon_t1 tinyq_ctypes_neon_t1 ort_int8_t1 ort_int8_t4 \
     | tail -n 3
 
 step "6/6 Packing the results"
-ARCHIVE="results_pi_m4_$(date +%Y%m%d_%H%M).tar.gz"
+ARCHIVE="results_pi_m${M}_$(date +%Y%m%d_%H%M).tar.gz"
 tar czf "${ARCHIVE}" "${OUT}"
 printf '\nDone: %s\n' "${ARCHIVE}"

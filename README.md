@@ -6,7 +6,33 @@ Most people deploy a quantized network through a black box: export to ONNX or TF
 
 The rule I set myself: the engine has to give **the same bytes** as an integer reference model, layer by layer, on every test tile. Speed only counts once that holds.
 
-> **Status: milestone 4 done.** With hand-written NEON `SDOT` kernels, the engine classifies a tile in **4.41 ms on one Cortex-A76 core, 1.19x faster than ONNX Runtime int8** (5.23 ms) and 35x faster than its own scalar version, while still giving the reference bytes on every layer of every test tile.
+> **Status: milestone 5 done.** The engine classifies a tile in **3.58 ms on one Cortex-A76 core, 1.46x faster than ONNX Runtime int8** (5.21 ms) and 43x faster than its own scalar version. The whole network runs at 77 % of the measured `SDOT` peak, and every layer of every test tile still gives the reference bytes.
+
+## Milestone 5: removing the waste around the SDOTs
+
+![Per-layer efficiency and time breakdown, milestone 4 against 5](figures/m5_neon_pi.png)
+
+The per-op profile of milestone 4 showed where the core was not doing multiply-accumulates. Three changes, each checked bit for bit before being measured:
+
+- **ReLU-requant became a lookup table.** I had planned to fuse it into the convolution before it, but that would have made the convolution's output disappear from the op list, and with it the layer-by-layer check. ReLU-requant only ever sees 256 possible int8 inputs, so the engine computes its 256 outputs once at init with the scalar code, and then applies the table with NEON `TBL`, 16 bytes per lookup. The 7 passes went from 0.32 to 0.11 ms.
+- **Implicit GEMM.** For every convolution whose input has a multiple of 16 channels (all but the first), the micro-kernel now reads the input in place: one pointer per pixel and tap, into the NHWC tensor or into a row of zero-points outside the image. The im2col copy is gone. The second convolution went from 57 to 75 % of the peak.
+- **Requantization in 2 instructions instead of 7.** For shift >= 32 (all of them in this model: 39 to 44), `SQDMULH` followed by a rounding shift `SRSHL` gives exactly the single-rounded result of the reference. The proof is short: the bits `SQDMULH` drops are below 2^31 and can never carry the rounded sum past the next multiple of 2^e ([`docs/SPEC.md`](docs/SPEC.md#changes-after-milestone-5)). Its cousin `SQRDMULH`, the one gemmlowp and TensorFlow Lite build their requantization on, rounds twice; swapping it in on purpose makes the hand-computed test print `obtenu=2 attendu=1` on 5 x 0.25, and the layer-by-layer test fail on op 1.
+
+Results on the Pi, same protocol as before, from [`results/pi/m5/m5_summary.json`](results/pi/m5/m5_summary.json) (all 18 runs valid, under 56 °C, the engine's three repetitions within 0.05 %):
+
+| Runtime, 1 thread unless stated | p50 (ms) | GMAC/s | % of the SDOT peak | Peak memory |
+|---|---|---|---|---|
+| my engine, scalar C (-O2 -fno-tree-vectorize) | 153.11 | 1.4 | 1.8 % | 3.6 MB |
+| my engine, gcc -O3 | 34.29 | 6.2 | 8.0 % | 3.6 MB |
+| my engine, NEON, milestone 4 | 4.41 | 47.9 | 62.4 % | 4.8 MB |
+| **my engine, NEON, milestone 5** | **3.58** | **59.0** | **76.8 %** | **4.8 MB** |
+| ONNX Runtime 1.32 int8 | 5.21 | 40.5 | 52.8 % | 71 MB |
+| ONNX Runtime 1.32 int8, 4 threads | 2.34 | 90.3 | | 71 MB |
+
+- **E5: 42.7x** over the scalar build (target 10x), 9.6x over what gcc -O3 does alone.
+- **E6, 1 thread: 1.46x faster** than ONNX Runtime int8. At 4 threads ONNX Runtime is still ahead; that is milestone 6.
+- **E7: still 7 of 8.** The convolutions from the second on run at 75 to 91 % of the peak. The first one doubled, from 9 to 20 %, and halved its time (0.49 to 0.23 ms), but with only 27 MACs per output its im2col and requantization still cost more than its `SDOT`s. Making the bytes contiguous with fixed-size copies instead of `memcpy` calls brought almost nothing (0.289 to 0.276 ms in a quick test), which is how I found that the requantization, not the copy, was the bottleneck there.
+- **Still bit-exact**: 89,100 / 89,100 op outputs on the 4,050 test tiles ([`results/pi/m5/m5_bitexact_neon.json`](results/pi/m5/m5_bitexact_neon.json)). `test_kernels_neon` now runs 539 random convolution shapes twice, once with shifts that mix both requantization paths and once with every block on the fast one, plus all 256 inputs of a ReLU table. Three deliberate bugs, one per change (padding the implicit GEMM with 0, a wrong offset in the `TBL` lookup, `SQRDMULH`), each fail it and point the layer-by-layer test at the first layer that uses the broken code.
 
 ## Milestone 4: NEON and SDOT
 
@@ -166,11 +192,11 @@ python scripts/check_bitexact.py --runner build/tq_run --out results/pc/m2_bitex
 
 The test tiles are decoded once into `data/test_tiles.npz` (SHA-256 `355d91e5...`, recorded in every result) and copied as-is to the Pi, so both machines see the same input bytes whatever their JPEG decoder.
 
-On the Pi, with the repository and `data/test_tiles.npz` copied over, `bash scripts/run_on_pi.sh` builds, tests, checks bit-exactness, measures accuracy and runs the benchmark (about 40 minutes once the Python packages are installed). Details in [`docs/RASPBERRY_PI.md`](docs/RASPBERRY_PI.md). Back on the PC, `python scripts/plot_m3.py` draws the figure from the results. Milestone 4 has its own script, `bash scripts/run_m4_on_pi.sh` (about 15 minutes, CPU governor set to `performance` first), and `python scripts/plot_m4.py` for its figure.
+On the Pi, with the repository and `data/test_tiles.npz` copied over, `bash scripts/run_on_pi.sh` builds, tests, checks bit-exactness, measures accuracy and runs the benchmark (about 40 minutes once the Python packages are installed). Details in [`docs/RASPBERRY_PI.md`](docs/RASPBERRY_PI.md). Back on the PC, `python scripts/plot_m3.py` draws the figure from the results. From milestone 4 on, the NEON engine is measured with `bash scripts/run_neon_on_pi.sh --milestone N` (about 15 minutes, CPU governor set to `performance` first), which writes `results/pi/mN/`; `python scripts/plot_m4.py` and `plot_m5.py` draw the figures.
 
 ## Next
 
-Milestone 5: the layers that waste the core. A dedicated kernel for the first convolution (3 input channels, 9 % of the peak), ReLU-requant fused into the convolution that feeds it (both roundings kept, so still bit-exact), and an implicit GEMM that reads the input in place instead of copying it into im2col rows.
+Milestone 6: the four cores. ONNX Runtime int8 takes 2.34 ms with 4 threads. The plan is to split each convolution's pixel blocks across a pool of threads created once at init (so inference still never allocates), and to check that the bytes are the same whatever the number of threads.
 
 ## Model and data
 
