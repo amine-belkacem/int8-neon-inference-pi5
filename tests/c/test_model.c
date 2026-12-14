@@ -52,7 +52,20 @@ int main(int argc, char **argv)
 
     /* Largest activation: 64 x 64 x 32 = 131,072 bytes; arena = 2 x 131,072 = 262,144. */
     TQ_CHECK_EQ_INT("plus grande activation", tq_max_activation_bytes(&model), 131072);
+#ifdef TQ_KERNELS_NEON
+    /* Plus the re-laid-out weights of the 8 convs. One block of 16 output
+     * channels = 384 header bytes + Kp x 16, Kp = 9 x Cin rounded up to 16:
+     *   Cin   3: Kp   32,  896 B x  2 blocks =   1,792
+     *   Cin  32: Kp  288, 4,992 B x 2 + x 4  =  29,952
+     *   Cin  64: Kp  576, 9,600 B x 4 + x 8  = 115,200
+     *   Cin 128: Kp 1152, 18,816 B x 8 + x16 = 451,584
+     *   Cin 256: Kp 2304, 37,248 B x 16      = 595,968
+     * total 1,194,496, plus the im2col scratch 4 x 2,304 = 9,216:
+     * 262,144 + 1,194,496 + 9,216 = 1,465,856. */
+    TQ_CHECK_EQ_INT("taille arene (neon)", tq_arena_bytes(&model), 1465856);
+#else
     TQ_CHECK_EQ_INT("taille arene", tq_arena_bytes(&model), 262144);
+#endif
 
     tq_engine engine;
     static _Alignas(16) uint8_t small_arena[1024];

@@ -36,7 +36,8 @@ class _Model(ctypes.Structure):
 
 
 class _Engine(ctypes.Structure):
-    _fields_ = [("model", ctypes.c_void_p), ("buf", ctypes.c_void_p * 2)]
+    _fields_ = [("model", ctypes.c_void_p), ("buf", ctypes.c_void_p * 2), ("scratch", ctypes.c_void_p),
+                ("packed", ctypes.c_void_p * TQ_MAX_OPS)]
 
 
 def library_name() -> str:

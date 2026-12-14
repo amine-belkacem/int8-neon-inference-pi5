@@ -45,9 +45,14 @@ jobs:
       - run: ctest --test-dir build --output-on-failure -V
 
   c-aarch64-qemu:
-    # Cross-build for the Pi 5 CPU and run the tests under qemu-user.
-    # This checks correctness of the code, never its speed.
+    # Cross-build for the Pi 5 CPU and run the tests under qemu-user, with the
+    # scalar kernels and with the NEON + SDOT ones. This checks correctness of
+    # the code, never its speed.
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        kernels: [scalar, neon]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -66,6 +71,7 @@ jobs:
         run: >
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-linux-gnu.cmake -DTQ_EXPECT_DOTPROD=1
+          -DTQ_KERNELS=${{ matrix.kernels }}
           -DTQ_VECTORS=${{ github.workspace }}/vectors.bin
       - run: cmake --build build -j
       - name: Check the binaries really are AArch64

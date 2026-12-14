@@ -35,7 +35,7 @@ COOLDOWN_MAX_S = 180.0
 TQ_BENCH_TILES = 64
 
 
-def configurations(novec: Path, o3: Path) -> list[dict]:
+def configurations(novec: Path, o3: Path, neon: Path | None = None) -> list[dict]:
     lib = novec / ctypes_engine.library_name()
     cfgs = []
     for runtime in ("torch_fp32", "ort_fp32", "ort_int8"):
@@ -46,6 +46,12 @@ def configurations(novec: Path, o3: Path) -> list[dict]:
         {"name": "tinyq_c_o3_t1", "kind": "c", "build": o3, "threads": 1},
         {"name": "tinyq_ctypes_novec_t1", "kind": "python", "runtime": "tinyq_ctypes", "threads": 1, "lib": lib},
     ]
+    if neon is not None:
+        cfgs += [
+            {"name": "tinyq_c_neon_t1", "kind": "c", "build": neon, "threads": 1},
+            {"name": "tinyq_ctypes_neon_t1", "kind": "python", "runtime": "tinyq_ctypes", "threads": 1,
+             "lib": neon / ctypes_engine.library_name()},
+        ]
     return cfgs
 
 
@@ -107,6 +113,10 @@ def summarize(records: list[dict]) -> dict:
                 "p95_ms_median": float(np.median(p95)), "p95_ms_min": min(p95), "p95_ms_max": max(p95),
                 "rss_peak_mb_median": float(np.median(rss)) if rss else None,
             })
+            if all("op_ms_median" in r for r in valid):  # tq_bench per-op profile (E7)
+                entry["op_types"] = valid[0]["op_types"]
+                entry["op_ms_median"] = np.median([r["op_ms_median"] for r in valid], axis=0).tolist()
+                entry["kernels"] = valid[0]["kernels"]
         out[name] = entry
     return out
 
@@ -115,6 +125,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--novec", type=Path, required=True, help="build dir compiled -O2 -fno-tree-vectorize")
     parser.add_argument("--o3", type=Path, required=True, help="build dir compiled -O3")
+    parser.add_argument("--neon", type=Path, default=None, help="build dir with TQ_KERNELS=neon (milestone 4 on)")
+    parser.add_argument("--summary", default="m3_summary.json", help="file name of the summary in --out-dir")
     parser.add_argument("--tiles", type=Path, default=data.DEFAULT_TILES)
     parser.add_argument("--out-dir", type=Path, default=Path("results/pi"))
     parser.add_argument("--repetitions", type=int, default=3)
@@ -129,7 +141,7 @@ def main() -> int:
     tiles_bin = bench_dir / "bench_tiles.bin"
     tiles_bin.write_bytes(np.ascontiguousarray(tiles[:TQ_BENCH_TILES]).tobytes())
 
-    cfgs = configurations(args.novec, args.o3)
+    cfgs = configurations(args.novec, args.o3, args.neon)
     plan = [(rep, c) for rep in range(1, args.repetitions + 1) for c in cfgs] + [(1, c) for c in overhead_configurations(args.novec)]
     if args.only:
         plan = [(rep, c) for rep, c in plan if c["name"] in args.only]
@@ -165,7 +177,7 @@ def main() -> int:
     tiles_bin.unlink()
     summary = {"board": board, "tiles_sha256": tiles_sha, "warmup": args.warmup, "runs": args.runs,
                "configurations": summarize(records)}
-    (args.out_dir / "m3_summary.json").write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
+    (args.out_dir / args.summary).write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
     print(json.dumps(summary["configurations"], indent=1))
     return 0
 

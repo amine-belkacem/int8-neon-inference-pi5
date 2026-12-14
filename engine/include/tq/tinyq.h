@@ -65,6 +65,11 @@ typedef struct {
 typedef struct {
     const tq_model *model;
     int8_t *buf[2]; /* ping-pong activation buffers inside the arena */
+    /* NEON build only (NULL otherwise), both inside the arena and filled by
+     * tq_engine_init: conv weights and requantization constants re-laid out
+     * for the SDOT kernel, one block per conv op, and the im2col scratch. */
+    int8_t *scratch;
+    const int8_t *packed[TQ_MAX_OPS];
 } tq_engine;
 
 /* Called after each op with its output, for layer-by-layer tests. May be NULL. */
@@ -89,8 +94,14 @@ tq_status tq_model_parse(const uint8_t *data, size_t size, tq_model *model);
 /* Number of bytes of the largest op output (one ping-pong buffer, before alignment). */
 size_t tq_max_activation_bytes(const tq_model *model);
 
-/* Arena size needed by tq_engine_init: two 16-byte aligned activation buffers. */
+/*
+ * Arena size needed by tq_engine_init: two 16-byte aligned activation buffers,
+ * plus, in the NEON build, the re-laid-out conv weights and the im2col scratch.
+ */
 size_t tq_arena_bytes(const tq_model *model);
+
+/* Which kernels this library runs: "scalar" or "neon-sdot". */
+const char *tq_kernels_name(void);
 
 tq_status tq_engine_init(tq_engine *engine, const tq_model *model, void *arena, size_t arena_size);
 

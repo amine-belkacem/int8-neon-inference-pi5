@@ -15,6 +15,16 @@ set(TQ_EXPECT_DOTPROD "" CACHE STRING "Expected dotprod support (0, 1, or empty 
 # layer-by-layer test is not registered (CI always sets it).
 set(TQ_VECTORS "" CACHE FILEPATH "Per-layer golden vectors (scripts/gen_vectors.py)")
 set(TQ_MODEL "${CMAKE_SOURCE_DIR}/models/cnn_scratch.tq" CACHE FILEPATH "model.tq used by the tests")
+# scalar: plain C kernels (the baseline, any CPU). neon: NEON + SDOT kernels for
+# conv, ReLU-requant and maxpool (AArch64 with the dot product extension only).
+set(TQ_KERNELS "scalar" CACHE STRING "Kernels the engine runs: scalar or neon")
+set_property(CACHE TQ_KERNELS PROPERTY STRINGS scalar neon)
+if(NOT TQ_KERNELS MATCHES "^(scalar|neon)$")
+    message(FATAL_ERROR "TQ_KERNELS must be scalar or neon, not '${TQ_KERNELS}'")
+endif()
+if(TQ_KERNELS STREQUAL "neon")
+    add_compile_definitions(TQ_KERNELS_NEON=1)
+endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set(TQ_WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wstrict-prototypes)
@@ -36,6 +46,9 @@ add_library(tq_core OBJECT
     engine/src/engine.c
     engine/src/kernels_scalar.c
 )
+if(TQ_KERNELS STREQUAL "neon")
+    target_sources(tq_core PRIVATE engine/src/kernels_neon.c)
+endif()
 target_include_directories(tq_core PUBLIC engine/include)
 target_compile_options(tq_core PRIVATE ${TQ_WARNINGS})
 set_target_properties(tq_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -81,6 +94,13 @@ if(NOT TQ_EXPECT_DOTPROD STREQUAL "")
 endif()
 tq_add_test(test_requant)
 tq_add_test(test_kernels)
+if(TQ_KERNELS STREQUAL "neon")
+    tq_add_test(test_kernels_neon)
+    # Peak SDOT throughput of one core: the ceiling every kernel is measured against.
+    add_executable(sdot_peak apps/sdot_peak.c)
+    target_compile_options(sdot_peak PRIVATE ${TQ_WARNINGS})
+    add_test(NAME sdot_peak_smoke COMMAND sdot_peak ${CMAKE_BINARY_DIR}/sdot_peak_smoke.json 1000)
+endif()
 tq_add_test(test_model ${TQ_MODEL})
 if(NOT TQ_VECTORS STREQUAL "")
     tq_add_test(test_vectors ${TQ_MODEL} ${TQ_VECTORS})

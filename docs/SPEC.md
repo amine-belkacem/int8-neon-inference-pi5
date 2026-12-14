@@ -156,6 +156,32 @@ change.
    auto-vectorising the scalar code, so the hand-written kernels have to beat
    the compiler by about 5x, not just exist.
 
+## Changes after milestone 4
+
+10. **The NEON convolution is im2col + a 4 x 16 SDOT micro-kernel.** For 4
+    output pixels, im2col copies the 9 x Cin input values of each into a row
+    (padding taps get zp_in, as in the scalar kernel), zero-padded to a
+    multiple of 16. The micro-kernel keeps 4 pixels x 16 output channels in
+    16 int32x4 accumulators and uses SDOT by element: 4 weight registers
+    (4 channels x 4 k each) times one 4-byte lane of a pixel's input. Weights
+    and requantization constants are re-laid out once, in `tq_engine_init`,
+    inside the arena, which grows from 256 KiB to 1.40 MiB in the NEON build.
+    Inference still never allocates.
+11. **The peak is measured, not assumed.** `apps/sdot_peak.c` measures
+    76.77 GMAC/s on one core: 2 SDOT per cycle x 16 MACs x 2.4 GHz, exactly
+    the figure I had assumed. A single dependent chain runs at half that
+    (one SDOT per cycle), so two independent accumulators are enough to
+    saturate the core; the micro-kernel has 16.
+12. **Where the targets stand.** E5: 34.8x over the scalar build (target
+    10x). E6 at 1 thread: 4.41 ms against 5.23 ms for ONNX Runtime int8,
+    1.19x faster, so the stretch goal is met; the 4-thread comparison waits
+    for milestone 6. E7: 7 of the 8 convolutions run at 57 to 91 % of the
+    peak, but the first one (Cin = 3) only reaches 9 %. It does 1.7 % of
+    the MACs and takes 11 % of the time: K = 27 is padded to 32, and im2col
+    and requantization cost as much as the SDOTs when there are only 27
+    MACs per output. That layer, and the separate ReLU-requant passes (7 %
+    of the time), are what milestone 5 works on.
+
 ## Measurement protocol (Pi 5)
 
 - CPU governor `performance`, active cooler.

@@ -6,7 +6,47 @@ Most people deploy a quantized network through a black box: export to ONNX or TF
 
 The rule I set myself: the engine has to give **the same bytes** as an integer reference model, layer by layer, on every test tile. Speed only counts once that holds.
 
-> **Status: milestone 3 done.** The scalar C engine is bit-exact on the Raspberry Pi 5 too, and agrees with ONNX Runtime int8 there on every tile. It is also, as expected at this stage, 29 times slower than ONNX Runtime on one core. The NEON work starts now.
+> **Status: milestone 4 done.** With hand-written NEON `SDOT` kernels, the engine classifies a tile in **4.41 ms on one Cortex-A76 core, 1.19x faster than ONNX Runtime int8** (5.23 ms) and 35x faster than its own scalar version, while still giving the reference bytes on every layer of every test tile.
+
+## Milestone 4: NEON and SDOT
+
+![NEON latency and per-layer efficiency on the Raspberry Pi 5](figures/m4_neon_pi.png)
+
+### The ceiling first
+
+Before writing a kernel I measured what one core can do. [`apps/sdot_peak.c`](apps/sdot_peak.c) runs 1 to 24 independent chains of `SDOT` (16 int8 multiply-accumulates each) in inline assembly, pinned to one core: **76.77 GMAC/s**, that is 2 `SDOT` per cycle at 2.4 GHz. One dependent chain gets exactly half, two are enough to saturate, and the by-element form the kernel uses runs as fast as the plain one ([`results/pi/m4/m4_sdot_peak.json`](results/pi/m4/m4_sdot_peak.json)). Every efficiency figure below is against this measured number.
+
+### The kernel
+
+[`engine/src/kernels_neon.c`](engine/src/kernels_neon.c), selected at build time with `-DTQ_KERNELS=neon`:
+
+- **im2col, 4 pixels at a time.** For 4 neighbouring output pixels, the 9 x Cin input values each one needs are copied into a row, in the same order as the weights. Taps outside the image get the input zero-point, like in the scalar kernel.
+- **A 4 x 16 micro-kernel.** 16 accumulator registers hold 4 pixels x 16 output channels. One `SDOT` by element multiplies 4 channels x 4 weights by 4 input bytes taken from one lane of a pixel's register. Every 16 values of k: 4 input loads, 16 weight loads, 64 `SDOT`.
+- **Weights re-laid out once.** `tq_engine_init` writes them, with the per-channel requantization constants, inside the arena in the exact order the micro-kernel reads them. The arena grows to 1.40 MiB, and inference still never calls the allocator.
+- **Requantization in NEON, same rounding as the reference.** A 64-bit multiply-add of the rounding constant (`SMLAL`), an arithmetic shift by `-shift` (`SSHL`, which floors), then saturating narrowings to int8. ReLU-requant and max-pooling are vectorised too.
+
+### Results
+
+On the Pi, from [`results/pi/m4/m4_summary.json`](results/pi/m4/m4_summary.json). Same protocol as milestone 3 (2.4 GHz locked, 3 interleaved processes x 1,000 runs, all 18 valid, under 57 °C), with the baselines measured again in the same session:
+
+| Runtime, 1 thread unless stated | p50 (ms) | GMAC/s | % of the SDOT peak | Peak memory |
+|---|---|---|---|---|
+| my engine, scalar C (-O2 -fno-tree-vectorize) | 153.29 | 1.4 | 1.8 % | 3.6 MB |
+| my engine, gcc -O3 | 34.31 | 6.2 | 8.0 % | 3.6 MB |
+| **my engine, NEON + SDOT** | **4.41** | **47.9** | **62.4 %** | **4.8 MB** |
+| my engine, NEON, called from Python (ctypes) | 4.41 | 47.8 | | 36 MB |
+| ONNX Runtime 1.32 int8 | 5.23 | 40.3 | 52.5 % | 71 MB |
+| ONNX Runtime 1.32 int8, 4 threads | 2.31 | 91.2 | | 71 MB |
+
+- **E5 (NEON over truly scalar C, target 10x): 34.8x.** Against what gcc gets on its own with -O3, 7.8x.
+- **E6 (at most 1.5x slower than ONNX Runtime int8 on one core, stretch: faster): 1.19x faster.** At 4 threads ONNX Runtime is still ahead (2.31 ms); multithreading is milestone 6.
+- **E7 (each 3x3 convolution at 30 % of the peak or more): 7 of 8.** From the second convolution on, the layers reach 57 to 91 % of the peak, the deeper the better (more MACs per input byte). The first one, with 3 input channels, reaches 9 %: there are only 27 MACs per output, so im2col and requantization cost as much as the `SDOT`s. It does 1.7 % of the work and takes 11 % of the time. That layer, and the separate ReLU-requant passes (7 % of the time), are the targets of milestone 5.
+- The repetitions of my engine agree within 0.1 %. The -O3 build ran at 34.31 ms here against 36.87 ms in milestone 3, with the same scalar kernel source; I take the 7 % as the run-to-run uncertainty of comparing builds across sessions, which is why each milestone measures its baselines again.
+- **Still bit-exact.** The NEON build gives the reference bytes on all 22 ops of all 4,050 test tiles, on the Pi ([`results/pi/m4/m4_bitexact_neon.json`](results/pi/m4/m4_bitexact_neon.json)), and on the first 8 tiles under QEMU in CI.
+
+### How the NEON kernels are tested
+
+`test_kernels_neon` runs the hand-computed cases of the scalar kernels through the NEON ones, checks the weight re-layout byte by byte on a case written out by hand, then compares NEON and scalar on 490 random convolution shapes (odd channel counts, Cout not a multiple of 16, pixel counts not a multiple of 4, shifts from 1 to 62, random zero-points), plus random ReLU-requant and max-pool inputs. To check the test, I gave one of the 16 accumulators the wrong lane: the random shapes failed, and the layer-by-layer test pointed at op 1, byte 108, which is pixel 3, channel 12, exactly the corrupted accumulator.
 
 ## Milestone 3: first measurements on the Raspberry Pi 5
 
@@ -102,9 +142,9 @@ Reading the graph and measuring changed three design decisions. They are listed 
 
 ## Tests
 
-- `ctest`: 8 tests (CRC-32, build info, requantization, every kernel on hand-computed cases, the model loader against corrupted files, layer-by-layer vectors, a smoke run of the benchmark binary, no allocation in inference).
+- `ctest`: 8 tests (CRC-32, build info, requantization, every kernel on hand-computed cases, the model loader against corrupted files, layer-by-layer vectors, a smoke run of the benchmark binary, no allocation in inference), plus 2 in the NEON build (`test_kernels_neon`, and a smoke run of `sdot_peak`).
 - `pytest`: 59 tests. Each op on hand-sized inputs with the arithmetic in a comment, including the classic bug of padding with 0 instead of the input zero-point (injecting that bug on purpose fails 3 tests, with logits 199 LSB off). The blob is checked for round trip, CRC, alignment and reproducibility. The reference is checked against ORT on 32 real test tiles.
-- CI on every push: Python tests, x86 C build plus ASan/UBSan, and an aarch64 Cortex-A76 cross-build run under QEMU.
+- CI on every push: Python tests, x86 C build plus ASan/UBSan, and aarch64 Cortex-A76 cross-builds (scalar and NEON kernels) run under QEMU.
 
 Every failing check prints `ECHEC <name>: obtenu=<value> attendu=<value>`.
 
@@ -126,11 +166,11 @@ python scripts/check_bitexact.py --runner build/tq_run --out results/pc/m2_bitex
 
 The test tiles are decoded once into `data/test_tiles.npz` (SHA-256 `355d91e5...`, recorded in every result) and copied as-is to the Pi, so both machines see the same input bytes whatever their JPEG decoder.
 
-On the Pi, with the repository and `data/test_tiles.npz` copied over, `bash scripts/run_on_pi.sh` builds, tests, checks bit-exactness, measures accuracy and runs the benchmark (about 40 minutes once the Python packages are installed). Details in [`docs/RASPBERRY_PI.md`](docs/RASPBERRY_PI.md). Back on the PC, `python scripts/plot_m3.py` draws the figure from the results.
+On the Pi, with the repository and `data/test_tiles.npz` copied over, `bash scripts/run_on_pi.sh` builds, tests, checks bit-exactness, measures accuracy and runs the benchmark (about 40 minutes once the Python packages are installed). Details in [`docs/RASPBERRY_PI.md`](docs/RASPBERRY_PI.md). Back on the PC, `python scripts/plot_m3.py` draws the figure from the results. Milestone 4 has its own script, `bash scripts/run_m4_on_pi.sh` (about 15 minutes, CPU governor set to `performance` first), and `python scripts/plot_m4.py` for its figure.
 
 ## Next
 
-Milestone 4: NEON. First a micro-benchmark that measures the real `SDOT` peak of one Cortex-A76 core, then convolution kernels built on it, bit-exact like everything else, and measured against both the scalar and the -O3 builds.
+Milestone 5: the layers that waste the core. A dedicated kernel for the first convolution (3 input channels, 9 % of the peak), ReLU-requant fused into the convolution that feeds it (both roundings kept, so still bit-exact), and an implicit GEMM that reads the input in place instead of copying it into im2col rows.
 
 ## Model and data
 

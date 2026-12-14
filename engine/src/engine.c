@@ -21,6 +21,15 @@ void tq_abi_sizes(size_t sizes[3])
     sizes[2] = sizeof(tq_engine);
 }
 
+const char *tq_kernels_name(void)
+{
+#ifdef TQ_KERNELS_NEON
+    return "neon-sdot";
+#else
+    return "scalar";
+#endif
+}
+
 size_t tq_max_activation_bytes(const tq_model *model)
 {
     size_t max = 0;
@@ -33,9 +42,34 @@ size_t tq_max_activation_bytes(const tq_model *model)
     return max;
 }
 
+#ifdef TQ_KERNELS_NEON
+/* Bytes of re-laid-out conv weights (all conv ops) and of the largest im2col scratch. */
+static void neon_extra_bytes(const tq_model *model, size_t *packed, size_t *scratch)
+{
+    *packed = 0;
+    *scratch = 0;
+    for (uint16_t i = 0; i < model->n_ops; ++i) {
+        const tq_op *op = &model->ops[i];
+        if (op->type == TQ_OP_CONV3X3) {
+            *packed += align_up(tq_conv3x3_neon_packed_bytes(op));
+            const size_t s = tq_conv3x3_neon_scratch_bytes(op);
+            if (s > *scratch) {
+                *scratch = s;
+            }
+        }
+    }
+}
+#endif
+
 size_t tq_arena_bytes(const tq_model *model)
 {
-    return 2 * align_up(tq_max_activation_bytes(model));
+    size_t total = 2 * align_up(tq_max_activation_bytes(model));
+#ifdef TQ_KERNELS_NEON
+    size_t packed = 0, scratch = 0;
+    neon_extra_bytes(model, &packed, &scratch);
+    total += packed + align_up(scratch);
+#endif
+    return total;
 }
 
 tq_status tq_engine_init(tq_engine *engine, const tq_model *model, void *arena, size_t arena_size)
@@ -46,9 +80,27 @@ tq_status tq_engine_init(tq_engine *engine, const tq_model *model, void *arena, 
     if (((uintptr_t)arena % TQ_ALIGN) != 0 || arena_size < tq_arena_bytes(model)) {
         return TQ_ERR_ARENA;
     }
+    int8_t *p = (int8_t *)arena;
+    const size_t act = align_up(tq_max_activation_bytes(model));
     engine->model = model;
-    engine->buf[0] = (int8_t *)arena;
-    engine->buf[1] = (int8_t *)arena + align_up(tq_max_activation_bytes(model));
+    engine->buf[0] = p;
+    engine->buf[1] = p + act;
+    engine->scratch = NULL;
+    for (int i = 0; i < TQ_MAX_OPS; ++i) {
+        engine->packed[i] = NULL;
+    }
+#ifdef TQ_KERNELS_NEON
+    p += 2 * act;
+    for (uint16_t i = 0; i < model->n_ops; ++i) {
+        const tq_op *op = &model->ops[i];
+        if (op->type == TQ_OP_CONV3X3) {
+            tq_conv3x3_neon_pack(op, p); /* load time: this is the only place weights are re-laid out */
+            engine->packed[i] = p;
+            p += align_up(tq_conv3x3_neon_packed_bytes(op));
+        }
+    }
+    engine->scratch = p;
+#endif
     return TQ_OK;
 }
 
@@ -69,9 +121,15 @@ tq_status tq_run(const tq_engine *engine, const uint8_t *tile, int8_t *logits, i
 
         switch (op->type) {
         case TQ_OP_INPUT_LUT: tq_input_lut_scalar(op, tile, out); break;
+#ifdef TQ_KERNELS_NEON
+        case TQ_OP_CONV3X3: tq_conv3x3_neon(op, engine->packed[i], engine->scratch, in, out); break;
+        case TQ_OP_RELU_REQUANT: tq_relu_requant_neon(op, in, out); break;
+        case TQ_OP_MAXPOOL2X2: tq_maxpool2x2_neon(op, in, out); break;
+#else
         case TQ_OP_CONV3X3: tq_conv3x3_scalar(op, in, out); break;
         case TQ_OP_RELU_REQUANT: tq_relu_requant_scalar(op, in, out); break;
         case TQ_OP_MAXPOOL2X2: tq_maxpool2x2_scalar(op, in, out); break;
+#endif
         case TQ_OP_RELU_GAP_REQUANT: tq_relu_gap_requant_scalar(op, in, out); break;
         case TQ_OP_LINEAR: tq_linear_scalar(op, in, out, head_acc); break;
         default: return TQ_ERR_FORMAT; /* cannot happen after tq_model_parse */

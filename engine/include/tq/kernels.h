@@ -11,6 +11,7 @@
  * baseline the NEON versions are measured against.
  */
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "tq/tinyq.h"
@@ -22,5 +23,23 @@ void tq_maxpool2x2_scalar(const tq_op *op, const int8_t *in, int8_t *out);
 void tq_relu_gap_requant_scalar(const tq_op *op, const int8_t *in, int8_t *out);
 /* acc (Cout values) receives the int32 accumulators if not NULL. */
 void tq_linear_scalar(const tq_op *op, const int8_t *in, int8_t *out, int32_t *acc);
+
+#ifdef TQ_KERNELS_NEON
+/*
+ * NEON + SDOT kernels (engine/src/kernels_neon.c), built with TQ_KERNELS=neon.
+ * Same results as the scalar ones, byte for byte: test_kernels_neon compares
+ * them on hand-computed cases and on thousands of random shapes.
+ *
+ * The convolution reads its weights from a block written once by
+ * tq_conv3x3_neon_pack (at engine init, inside the arena), and uses a scratch
+ * buffer of tq_conv3x3_neon_scratch_bytes for im2col.
+ */
+size_t tq_conv3x3_neon_packed_bytes(const tq_op *op);
+size_t tq_conv3x3_neon_scratch_bytes(const tq_op *op);
+void tq_conv3x3_neon_pack(const tq_op *op, int8_t *packed);
+void tq_conv3x3_neon(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out);
+void tq_relu_requant_neon(const tq_op *op, const int8_t *in, int8_t *out);
+void tq_maxpool2x2_neon(const tq_op *op, const int8_t *in, int8_t *out);
+#endif
 
 #endif /* TQ_KERNELS_H */
