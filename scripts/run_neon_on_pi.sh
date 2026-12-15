@@ -3,6 +3,7 @@
 #
 #   bash scripts/run_neon_on_pi.sh --milestone 5            # about 15 minutes
 #   bash scripts/run_neon_on_pi.sh --milestone 5 --quick    # 1 repetition x 50 runs, to check the setup
+#   bash scripts/run_neon_on_pi.sh --milestone 7 --all      # every runtime + accuracy, about 1 h 40
 #
 # It measures the code as it is now and writes results/pi/m<N>/, so each
 # milestone keeps its own numbers (m4/ came from the milestone 4 commit).
@@ -14,10 +15,12 @@
 set -euo pipefail
 
 QUICK=0
+ALL=0
 M=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --quick) QUICK=1; shift ;;
+        --all) ALL=1; shift ;;
         --milestone) M="${2:-}"; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -63,24 +66,38 @@ for t in 1 4; do
         --threads "${t}" --build-label "Pi 5, build-neon, ${t} thread(s)" \
         --out "${OUT}/m${M}_bitexact_neon_t${t}.json" | tail -n 1
 done
+if [[ "${ALL}" == 1 ]]; then
+    for b in novec o3; do
+        "${PY}" scripts/check_bitexact.py --runner "build-${b}/tq_run" --reference results/pc/golden_reference.npz \
+            --build-label "Pi 5, build-${b}" --out "${OUT}/m${M}_bitexact_${b}.json" | tail -n 1
+    done
+fi
 
 step "4/6 SDOT peak of one core (pinned to core 3)"
 ITERS=20000000
 [[ "${QUICK}" == 1 ]] && ITERS=2000000
 taskset -c 3 build-neon/sdot_peak "${OUT}/m${M}_sdot_peak.json" "${ITERS}"
 
-step "5/6 Latency: scalar, -O3, NEON (1 to 4 threads) and ONNX Runtime int8 (1, 2, 4), interleaved"
 REPS=3
 RUNS=1000
 if [[ "${QUICK}" == 1 ]]; then
     REPS=1
     RUNS=50
 fi
-"${PY}" scripts/bench_pi.py --novec build-novec --o3 build-o3 --neon build-neon --out-dir "${OUT}" \
-    --summary "m${M}_summary.json" --repetitions "${REPS}" --runs "${RUNS}" \
-    --only tinyq_c_novec_t1 tinyq_c_o3_t1 tinyq_c_neon_t1 tinyq_c_neon_t2 tinyq_c_neon_t3 tinyq_c_neon_t4 \
-           tinyq_ctypes_neon_t1 ort_int8_t1 ort_int8_t2 ort_int8_t4 \
-    | tail -n 3
+if [[ "${ALL}" == 1 ]]; then
+    step "5/6 Accuracy on the 4,050 test tiles, then latency of every runtime, interleaved"
+    "${PY}" scripts/eval_pi.py --out "${OUT}/m${M}_accuracy.json" | tail -n 3
+    "${PY}" scripts/bench_pi.py --novec build-novec --o3 build-o3 --neon build-neon --out-dir "${OUT}" \
+        --summary "m${M}_summary.json" --repetitions "${REPS}" --runs "${RUNS}" \
+        | tail -n 3
+else
+    step "5/6 Latency: scalar, -O3, NEON (1 to 4 threads) and ONNX Runtime int8 (1, 2, 4), interleaved"
+    "${PY}" scripts/bench_pi.py --novec build-novec --o3 build-o3 --neon build-neon --out-dir "${OUT}" \
+        --summary "m${M}_summary.json" --repetitions "${REPS}" --runs "${RUNS}" \
+        --only tinyq_c_novec_t1 tinyq_c_o3_t1 tinyq_c_neon_t1 tinyq_c_neon_t2 tinyq_c_neon_t3 tinyq_c_neon_t4 \
+               tinyq_ctypes_neon_t1 ort_int8_t1 ort_int8_t2 ort_int8_t4 \
+        | tail -n 3
+fi
 
 step "6/6 Packing the results"
 ARCHIVE="results_pi_m${M}_$(date +%Y%m%d_%H%M).tar.gz"

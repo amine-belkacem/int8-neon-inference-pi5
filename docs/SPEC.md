@@ -250,6 +250,25 @@ change.
     (0.038 ms, 4 %), of which the max pools run twice slower than at
     1 thread because their input sits in the other cores' caches.
 
+## Final status (milestone 7)
+
+All numbers from the single final session on the Pi, [`results/pi/m7/`](../results/pi/m7/).
+
+| ID | Result | Met? |
+|---|---|---|
+| E1 | Scalar builds (-O2 -fno-tree-vectorize and -O3): 89,100 / 89,100 op outputs identical on the 4,050 tiles | yes |
+| E2 | NEON build, 1 and 4 threads: 89,100 / 89,100 on the 4,050 tiles; 539 random shapes x 2 in `test_kernels_neon` | yes |
+| E3 | 98.42 % against 98.69 % in FP32: 0.27 point | yes |
+| E4 | Same top-1 as ONNX Runtime int8 on 4,050 / 4,050 tiles | yes |
+| E5 | 42.3x over truly scalar C on one core (148.38 to 3.51 ms) | yes (target 10x) |
+| E6 | 1 thread: 1.49x faster than ORT int8 (5.22 ms). 4 threads: 2.4x faster (2.33 to 0.96 ms) | yes, stretch included |
+| E7 | 7 of 8 convolutions at 77 to 93 % of the measured peak; the first one (Cin = 3, 27 MACs per output) at 20 % | 7 / 8 |
+| E8 | No allocation in inference (`nm` test); arena 1,467,136 bytes with NEON; peak RSS 4.8 MB against 71 MB (ORT) and 259 MB (PyTorch) | yes |
+| E9 | Every figure and table drawn from JSON written by the scripts; 54 / 54 runs valid in the final session | yes |
+| E10 | Not measured: no power logger yet | left out |
+
+E7 is the one target I missed, on one layer. With 3 input channels, each output needs only 27 multiply-accumulates, so building the im2col row and requantizing cost more than the arithmetic itself. That layer does 1.7 % of the work and takes 6.5 % of the single-thread time.
+
 ## Measurement protocol (Pi 5)
 
 - CPU governor `performance`, active cooler.
@@ -277,4 +296,4 @@ change.
 
 - The engine runs this graph and nothing else. It is not a general ONNX runtime.
 - The ORT comparison is against the pip build (MLAS kernels) at the version recorded with each result.
-- The Pi runs Kali Linux without SSH; results come back by USB stick or `git push` from the Pi.
+- The Pi was first reached by USB stick only; from milestone 3 on, the code goes over SSH and every result comes back as a tar archive written by the scripts.

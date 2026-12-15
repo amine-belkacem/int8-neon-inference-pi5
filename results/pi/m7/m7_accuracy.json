@@ -1,0 +1,51 @@
+{
+ "milestone": 3,
+ "n_tiles": 4050,
+ "tiles_sha256": "355d91e57c79a86ecb67f978d16993d05d07c28fc94c7a99c62c76ed0907b459",
+ "board": {
+  "board": "Raspberry Pi 5 Model B Rev 1.1",
+  "machine": "aarch64",
+  "system": "Linux 6.18.65+rpt-rpi-2712",
+  "python": "3.13.5",
+  "cpu_governor": "performance"
+ },
+ "onnxruntime": "1.32.0",
+ "numpy": "2.5.4",
+ "torch": "2.15.0+cpu",
+ "accuracy": {
+  "ort_fp32": 0.9869135802469136,
+  "ort_int8_default": 0.9841975308641975,
+  "ort_int8_no_optimisation": 0.9841975308641975,
+  "golden_int8_logits": 0.9841975308641975,
+  "golden_int32_head": 0.9849382716049383,
+  "torch_fp32": 0.9869135802469136
+ },
+ "torch_vs_ort_fp32_top1_agreement": 1.0,
+ "E4": {
+  "criterion": "same top-1 as ORT int8 (default optimisations, on the Pi) on >= 99.5 % of tiles",
+  "top1_agreement": 1.0,
+  "logit_lsb_difference": {
+   "max_lsb": 1,
+   "identical_fraction": 0.9996296296296296,
+   "histogram": {
+    "0": 40485,
+    "1": 15
+   },
+   "n_values": 40500
+  },
+  "passed": true
+ },
+ "golden_vs_ort_no_optimisation": {
+  "max_lsb": 1,
+  "identical_fraction": 0.9990123456790123,
+  "histogram": {
+   "0": 40460,
+   "1": 40
+  },
+  "n_values": 40500
+ },
+ "models": {
+  "int8": "d2daa4c68730b73e51a0411e0fcbc8a7353f87d30a53048b204d625df9f8e5e8",
+  "tq": "67bc43bbe81a721f2a73696a6484783f1b7e602b46b105e9223ac55c814763ea"
+ }
+}

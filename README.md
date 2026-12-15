@@ -2,11 +2,37 @@
 
 [![tests](https://github.com/amine-belkacem/int8-neon-inference-pi5/actions/workflows/tests.yml/badge.svg)](https://github.com/amine-belkacem/int8-neon-inference-pi5/actions/workflows/tests.yml)
 
-Most people deploy a quantized network through a black box: export to ONNX or TFLite, call `run()`, read a latency. I wanted to know what actually happens inside. So I am writing my own int8 inference engine in C for a small EuroSAT land-use CNN, then rewriting its hot loop with ARM NEON (`SDOT`), and measuring it on a Raspberry Pi 5 against PyTorch FP32 and ONNX Runtime FP32/int8.
+Most people deploy a quantized network through a black box: export to ONNX or TFLite, call `run()`, read a latency. I wanted to know what actually happens inside. So I wrote my own int8 inference engine in C for a small EuroSAT land-use CNN, rewrote its hot loop with ARM NEON (`SDOT`), spread it over the four cores, and measured it on a Raspberry Pi 5 against PyTorch FP32 and ONNX Runtime FP32/int8.
 
 The rule I set myself: the engine has to give **the same bytes** as an integer reference model, layer by layer, on every test tile. Speed only counts once that holds.
 
-> **Status: milestone 6 done.** On the four Cortex-A76 cores the engine classifies a tile in **0.96 ms, 2.4x faster than ONNX Runtime int8 with 4 threads** (2.32 ms), in 4.8 MB instead of 71 MB. On one core it takes 3.51 ms (1.47x faster than ONNX Runtime). Every layer of every test tile gives the reference bytes, with 1 thread and with 4.
+## Result
+
+![Latency, memory and accuracy of every runtime on the Raspberry Pi 5](figures/m7_pareto_pi.png)
+
+On the Raspberry Pi 5 (Cortex-A76 at 2.4 GHz), the engine classifies a 64x64 tile in **0.96 ms on four cores, 2.4x faster than ONNX Runtime int8** (2.33 ms), with **4.8 MB** of process memory against 71 MB. On one core it takes 3.51 ms, 1.49x faster than ONNX Runtime int8. Its 22 integer ops give the reference bytes on all 4,050 test tiles, in every build and with 1 or 4 threads, so its accuracy is exactly that of the int8 model: 98.42 %, 0.27 point below FP32.
+
+Every point of the figure comes from one session on the Pi ([`results/pi/m7/m7_summary.json`](results/pi/m7/m7_summary.json)): governor `performance`, batch 1, real test tiles, 3 interleaved processes x 1,000 runs per configuration after 20 warm-up runs. All 54 runs were valid: the clock stayed at 2.4 GHz, the CPU under 64 °C, no throttling.
+
+| Runtime | Threads | p50 (ms) | GMAC/s | Peak memory | Top-1 accuracy |
+|---|---|---|---|---|---|
+| **my engine, NEON + SDOT** | **4** | **0.96** | **219.5** | **4.8 MB** | **98.42 %** |
+| my engine, NEON + SDOT | 1 | 3.51 | 60.2 | 4.8 MB | 98.42 % |
+| ONNX Runtime 1.32 int8 | 4 | 2.33 | 90.8 | 71 MB | 98.42 % |
+| ONNX Runtime 1.32 int8 | 1 | 5.22 | 40.5 | 71 MB | 98.42 % |
+| ONNX Runtime 1.32 FP32 | 4 | 4.79 | 44.1 | 71 MB | 98.69 % |
+| PyTorch 2.15 FP32 | 4 | 10.51 | 20.1 | 259 MB | 98.69 % |
+| my engine, gcc -O3 (auto-vectorised C) | 1 | 35.94 | 5.9 | 3.7 MB | 98.42 % |
+| my engine, scalar C (-O2 -fno-tree-vectorize) | 1 | 148.38 | 1.4 | 3.6 MB | 98.42 % |
+
+The 2-thread rows and the Python call overheads are in the JSON. GMAC/s is 211,159,552 multiply-accumulates per tile divided by the p50. Memory is the peak resident set (`VmHWM`) of the whole process, Python interpreter included for ONNX Runtime and PyTorch. Accuracy comes from [`m7_accuracy.json`](results/pi/m7/m7_accuracy.json) for the Python runtimes and from the bit-exactness checks ([`m7_bitexact_*.json`](results/pi/m7/)) for the engine.
+
+What I take from it:
+
+- **On latency and memory together, only my engine is on the Pareto front.** The front is the NEON build at 4 and 3 threads, then the two scalar builds, which use 1.2 MB less (no re-laid-out weights) and only make sense if speed does not matter. ONNX Runtime and PyTorch are dominated, mostly because of the 70 to 260 MB the Python process and the runtime bring with them.
+- **On accuracy, int8 costs 0.27 point.** ONNX Runtime FP32 at 4 threads (4.79 ms, 98.69 %) is the only other point on the accuracy-latency front. Whether 0.27 point is worth a 5x speed-up depends on the application; on this dataset it is 11 tiles out of 4,050.
+- **The gains came in steps, each measured:** 148 ms for the readable scalar C, 36 ms when gcc vectorises it, 4.41 ms with a hand-written `SDOT` micro-kernel, 3.58 ms after removing the work around the `SDOT`s, 0.96 ms on four cores. The milestones below tell how, newest first.
+- **Bit-exactness was what made the speed-ups safe.** Every change was first checked layer by layer against the reference, and every new test was first run against a deliberately broken version of the code to check that it fails.
 
 ## Milestone 6: the four cores
 
@@ -28,7 +54,7 @@ Results on the Pi, same protocol (3 interleaved processes x 1,000 runs, governor
 - **Bit-exact with 1 and 4 threads**: 89,100 / 89,100 op outputs on the 4,050 test tiles, both times ([`m6_bitexact_neon_t1.json`](results/pi/m6/m6_bitexact_neon_t1.json), [`m6_bitexact_neon_t4.json`](results/pi/m6/m6_bitexact_neon_t4.json)). `test_vectors` now runs the layer-by-layer check without a pool and then with 1, 2, 3 and 4 threads. Dropping the last block of 4 pixels from the split on purpose makes it fail on op 1 at byte 130,944, which is exactly where the last block starts (64 x 64 x 32 - 4 x 32).
 - **Where the missing 9 % go.** The big convolutions scale by 3.9 to 4.0. The last ones, on 8x8 maps, only have 16 blocks of 4 pixels, 4 per thread, and the hand-off costs more there (3.3 to 3.6x). The ReLU-requant passes are short (a few microseconds) and scale by 2.3 to 3.9. The ops I left on one thread (input table, max pool, GAP, linear) take 0.038 ms, 4 % of the total. The max pools even get twice slower with 4 threads (0.0074 to 0.0153 ms in all): their input was just written by the other cores, so it sits in the other cores' caches.
 
-## Milestone 5: removing the waste around the SDOTs## Milestone 5: removing the waste around the SDOTs
+## Milestone 5: removing the waste around the SDOTs
 
 ![Per-layer efficiency and time breakdown, milestone 4 against 5](figures/m5_neon_pi.png)
 
@@ -213,11 +239,14 @@ python scripts/check_bitexact.py --runner build/tq_run --out results/pc/m2_bitex
 
 The test tiles are decoded once into `data/test_tiles.npz` (SHA-256 `355d91e5...`, recorded in every result) and copied as-is to the Pi, so both machines see the same input bytes whatever their JPEG decoder.
 
-On the Pi, with the repository and `data/test_tiles.npz` copied over, `bash scripts/run_on_pi.sh` builds, tests, checks bit-exactness, measures accuracy and runs the benchmark (about 40 minutes once the Python packages are installed). Details in [`docs/RASPBERRY_PI.md`](docs/RASPBERRY_PI.md). Back on the PC, `python scripts/plot_m3.py` draws the figure from the results. From milestone 4 on, the NEON engine is measured with `bash scripts/run_neon_on_pi.sh --milestone N` (about 15 minutes, CPU governor set to `performance` first), which writes `results/pi/mN/`; `python scripts/plot_m4.py`, `plot_m5.py` and `plot_m6.py` draw the figures.
+On the Pi, with the repository and `data/test_tiles.npz` copied over, `bash scripts/run_on_pi.sh` builds, tests, checks bit-exactness, measures accuracy and runs the benchmark (about 40 minutes once the Python packages are installed). Details in [`docs/RASPBERRY_PI.md`](docs/RASPBERRY_PI.md). Back on the PC, `python scripts/plot_m3.py` draws the figure from the results. From milestone 4 on, the NEON engine is measured with `bash scripts/run_neon_on_pi.sh --milestone N` (about 15 minutes, CPU governor set to `performance` first), which writes `results/pi/mN/`; `python scripts/plot_m4.py`, `plot_m5.py` and `plot_m6.py` draw the figures. The final comparison is `bash scripts/run_neon_on_pi.sh --milestone 7 --all` (about 1 h 40 on the Pi: accuracy, bit-exactness of all three builds, every runtime at 1, 2 and 4 threads), then `python scripts/plot_m7.py`.
 
-## Next
+## Limits, and what I would do next
 
-Milestone 7: putting it together. One figure with accuracy, latency and memory for every runtime and thread count (the Pareto front), and a final pass on this README.
+- The engine runs this graph and nothing else: 3x3 convolutions with padding 1, 2x2 max pooling, global average pooling, one linear layer. It is a measurement of what hand-written kernels can do on one network, not a replacement for a general runtime.
+- The comparison is against the pip builds of ONNX Runtime 1.32 and PyTorch 2.15, called from Python. Their call overhead is measured and small (18 µs and 8 µs), but their memory includes the interpreter.
+- Batch 1 only: the use case is one tile at a time, as it comes off a sensor.
+- Next steps I would take: measuring the energy per tile (with a current probe on the Pi's supply), and trying int4 weights with the `SDOT` kernel, which would halve the weight traffic of the deeper layers.
 
 ## Model and data
 

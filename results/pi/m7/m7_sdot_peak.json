@@ -1,0 +1,20 @@
+{
+  "iterations": 20000000,
+  "unroll": 4,
+  "macs_per_sdot": 16,
+  "results": [
+    {"form": "vector", "chains": 1, "gmacs_median": 38.3807, "gmacs_best": 38.3862},
+    {"form": "vector", "chains": 2, "gmacs_median": 76.7670, "gmacs_best": 76.7731},
+    {"form": "vector", "chains": 4, "gmacs_median": 76.7702, "gmacs_best": 76.7732},
+    {"form": "vector", "chains": 8, "gmacs_median": 76.7650, "gmacs_best": 76.7714},
+    {"form": "vector", "chains": 12, "gmacs_median": 76.7666, "gmacs_best": 76.7703},
+    {"form": "vector", "chains": 16, "gmacs_median": 76.7642, "gmacs_best": 76.7696},
+    {"form": "vector", "chains": 24, "gmacs_median": 76.7640, "gmacs_best": 76.7662},
+    {"form": "by-element", "chains": 16, "gmacs_median": 76.7632, "gmacs_best": 76.7707}
+  ],
+  "cpu_freq_khz_before": 2400000,
+  "cpu_freq_khz_after": 2400000,
+  "temperature_millic_before": 48500,
+  "temperature_millic_after": 47400,
+  "sink": 1316266840
+}
