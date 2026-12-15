@@ -267,43 +267,61 @@ static inline int32x4_t requant4_fast(int32x4_t acc, int32x4_t m0, int32x4_t neg
     return vrshlq_s32(vqdmulhq_s32(acc, m0), neg_e);
 }
 
+/* Constants of one block for each requantization path, always loaded whole. */
 typedef struct {
-    int fast;
     int32x4_t m0[4];
     int32x4_t neg_e[4];
+} rq_fast;
+
+typedef struct {
+    int32x4_t m0[4];
     int64x2_t rnd[8];
     int64x2_t nsh[8];
-} rq_consts;
+} rq_wide;
 
-static inline void load_rq_consts(rq_consts *c, const int8_t *blk)
+static inline int block_is_fast(const int8_t *blk)
 {
-    const int32_t *m0 = (const int32_t *)(const void *)(blk + OFF_M0);
-    c->fast = *(const int32_t *)(const void *)(blk + OFF_FAST);
-    for (int v = 0; v < 4; ++v) {
-        c->m0[v] = vld1q_s32(m0 + 4 * v);
-    }
-    if (c->fast) {
-        const int32_t *neg_e = (const int32_t *)(const void *)(blk + OFF_NEG_E);
-        for (int v = 0; v < 4; ++v) {
-            c->neg_e[v] = vld1q_s32(neg_e + 4 * v);
-        }
-    } else {
-        const int64_t *rnd = (const int64_t *)(const void *)(blk + OFF_ROUND);
-        const int64_t *nsh = (const int64_t *)(const void *)(blk + OFF_NEG_SHIFT);
-        for (int v = 0; v < 8; ++v) {
-            c->rnd[v] = vld1q_s64(rnd + 2 * v);
-            c->nsh[v] = vld1q_s64(nsh + 2 * v);
-        }
-    }
+    return *(const int32_t *)(const void *)(blk + OFF_FAST) != 0;
 }
 
-static inline int8x16_t requant16(const rq_consts *c, int32x4_t a0, int32x4_t a1, int32x4_t a2, int32x4_t a3,
-                                  int32x4_t zp)
+static inline rq_fast load_rq_fast(const int8_t *blk)
 {
-    if (c->fast) {
-        return narrow16(requant4_fast(a0, c->m0[0], c->neg_e[0]), requant4_fast(a1, c->m0[1], c->neg_e[1]),
-                        requant4_fast(a2, c->m0[2], c->neg_e[2]), requant4_fast(a3, c->m0[3], c->neg_e[3]), zp);
+    const int32_t *m0 = (const int32_t *)(const void *)(blk + OFF_M0);
+    const int32_t *neg_e = (const int32_t *)(const void *)(blk + OFF_NEG_E);
+    rq_fast c;
+    for (int v = 0; v < 4; ++v) {
+        c.m0[v] = vld1q_s32(m0 + 4 * v);
+        c.neg_e[v] = vld1q_s32(neg_e + 4 * v);
     }
+    return c;
+}
+
+static inline rq_wide load_rq_wide(const int8_t *blk)
+{
+    const int32_t *m0 = (const int32_t *)(const void *)(blk + OFF_M0);
+    const int64_t *rnd = (const int64_t *)(const void *)(blk + OFF_ROUND);
+    const int64_t *nsh = (const int64_t *)(const void *)(blk + OFF_NEG_SHIFT);
+    rq_wide c;
+    for (int v = 0; v < 4; ++v) {
+        c.m0[v] = vld1q_s32(m0 + 4 * v);
+    }
+    for (int v = 0; v < 8; ++v) {
+        c.rnd[v] = vld1q_s64(rnd + 2 * v);
+        c.nsh[v] = vld1q_s64(nsh + 2 * v);
+    }
+    return c;
+}
+
+static inline int8x16_t requant16_fast(const rq_fast *c, int32x4_t a0, int32x4_t a1, int32x4_t a2, int32x4_t a3,
+                                       int32x4_t zp)
+{
+    return narrow16(requant4_fast(a0, c->m0[0], c->neg_e[0]), requant4_fast(a1, c->m0[1], c->neg_e[1]),
+                    requant4_fast(a2, c->m0[2], c->neg_e[2]), requant4_fast(a3, c->m0[3], c->neg_e[3]), zp);
+}
+
+static inline int8x16_t requant16_wide(const rq_wide *c, int32x4_t a0, int32x4_t a1, int32x4_t a2, int32x4_t a3,
+                                       int32x4_t zp)
+{
     return narrow16(requant4(a0, c->m0[0], c->rnd[0], c->rnd[1], c->nsh[0], c->nsh[1]),
                     requant4(a1, c->m0[1], c->rnd[2], c->rnd[3], c->nsh[2], c->nsh[3]),
                     requant4(a2, c->m0[2], c->rnd[4], c->rnd[5], c->nsh[4], c->nsh[5]),
@@ -364,22 +382,30 @@ static inline void store16(int8_t *dst, int8x16_t v, size_t n)
  * Requantizes the 4 x 16 accumulators of one block and stores the pixels that
  * exist (np of them) and the channels that exist (n_oc, at most 16).
  */
-#define STORE_BLOCK()                                                                    \
-    do {                                                                                 \
-        rq_consts c;                                                                     \
-        load_rq_consts(&c, blk);                                                         \
-        const size_t n_oc = cout - b * OC_BLOCK;                                         \
-        int8_t *dst = out + p0 * cout + b * OC_BLOCK;                                    \
-        store16(dst, requant16(&c, a00, a01, a02, a03, zp_out), n_oc);                   \
-        if (np > 1) {                                                                    \
-            store16(dst + cout, requant16(&c, a10, a11, a12, a13, zp_out), n_oc);        \
-        }                                                                                \
-        if (np > 2) {                                                                    \
-            store16(dst + 2 * cout, requant16(&c, a20, a21, a22, a23, zp_out), n_oc);    \
-        }                                                                                \
-        if (np > 3) {                                                                    \
-            store16(dst + 3 * cout, requant16(&c, a30, a31, a32, a33, zp_out), n_oc);    \
-        }                                                                                \
+#define STORE_PIXELS(KIND)                                                                  \
+    do {                                                                                    \
+        const rq_##KIND c = load_rq_##KIND(blk);                                            \
+        store16(dst, requant16_##KIND(&c, a00, a01, a02, a03, zp_out), n_oc);               \
+        if (np > 1) {                                                                       \
+            store16(dst + cout, requant16_##KIND(&c, a10, a11, a12, a13, zp_out), n_oc);    \
+        }                                                                                   \
+        if (np > 2) {                                                                       \
+            store16(dst + 2 * cout, requant16_##KIND(&c, a20, a21, a22, a23, zp_out), n_oc); \
+        }                                                                                   \
+        if (np > 3) {                                                                       \
+            store16(dst + 3 * cout, requant16_##KIND(&c, a30, a31, a32, a33, zp_out), n_oc); \
+        }                                                                                   \
+    } while (0)
+
+#define STORE_BLOCK()                                                   \
+    do {                                                                \
+        const size_t n_oc = cout - b * OC_BLOCK;                        \
+        int8_t *dst = out + p0 * cout + b * OC_BLOCK;                   \
+        if (block_is_fast(blk)) {                                       \
+            STORE_PIXELS(fast);                                         \
+        } else {                                                        \
+            STORE_PIXELS(wide);                                         \
+        }                                                               \
     } while (0)
 
 /* Accumulators of one block, initialised with its 16 biases (zero-point term folded in). */
