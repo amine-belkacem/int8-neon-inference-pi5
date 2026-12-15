@@ -6,9 +6,29 @@ Most people deploy a quantized network through a black box: export to ONNX or TF
 
 The rule I set myself: the engine has to give **the same bytes** as an integer reference model, layer by layer, on every test tile. Speed only counts once that holds.
 
-> **Status: milestone 5 done.** The engine classifies a tile in **3.58 ms on one Cortex-A76 core, 1.46x faster than ONNX Runtime int8** (5.21 ms) and 43x faster than its own scalar version. The whole network runs at 77 % of the measured `SDOT` peak, and every layer of every test tile still gives the reference bytes.
+> **Status: milestone 6 done.** On the four Cortex-A76 cores the engine classifies a tile in **0.96 ms, 2.4x faster than ONNX Runtime int8 with 4 threads** (2.32 ms), in 4.8 MB instead of 71 MB. On one core it takes 3.51 ms (1.47x faster than ONNX Runtime). Every layer of every test tile gives the reference bytes, with 1 thread and with 4.
 
-## Milestone 5: removing the waste around the SDOTs
+## Milestone 6: the four cores
+
+![Latency against threads, and per-op speed-up from 1 to 4 threads](figures/m6_threads_pi.png)
+
+A pool of threads is created once, when the model is loaded (`tq_pool_create`). For each convolution and each ReLU-requant, the calling thread splits the output into contiguous ranges, wakes the others, does its own range and waits for the rest. Each convolution is cut on blocks of 4 pixels, the unit of the micro-kernel, so a pixel is always computed by the same code with the same accumulators, whatever the number of threads. The bytes cannot depend on it, and the test checks that anyway. Each thread has its own scratch buffer in the arena, set aside at init: inference still never allocates (`pool.c` is in the core library that the `nm` test checks; creating the threads lives in `pool_create.c`, next to file loading).
+
+Waking threads costs more than some of the small layers take. So between two ops the workers spin for a while (with `yield`), and only fall asleep on a condition variable when nothing comes. One race needed care: a worker that started late could find the first job already published, take it for an old one and skip it, and the caller would then wait forever for its part. Every worker now starts from generation 0, so it always takes the job in progress. A ThreadSanitizer build runs the tests in CI.
+
+Results on the Pi, same protocol (3 interleaved processes x 1,000 runs, governor `performance`), from [`results/pi/m6/m6_summary.json`](results/pi/m6/m6_summary.json). All 30 runs are valid, at 2.4 GHz throughout and 57 °C at most:
+
+| Runtime | 1 thread | 2 threads | 3 threads | 4 threads | Peak memory |
+|---|---|---|---|---|---|
+| **my engine, NEON + SDOT** | **3.51 ms** | **1.80 ms** | **1.27 ms** | **0.96 ms** | **4.8 MB** |
+| speed-up over 1 thread | | 1.95x | 2.76x | 3.65x | |
+| ONNX Runtime 1.32 int8 | 5.16 ms | 3.22 ms | | 2.32 ms | 71 MB |
+
+- **E6 at 4 threads: 2.4x faster** than ONNX Runtime int8 (2.32 to 0.96 ms). At 4 threads the engine does 220 GMAC/s, 72 % of four times the single-core `SDOT` peak.
+- **Bit-exact with 1 and 4 threads**: 89,100 / 89,100 op outputs on the 4,050 test tiles, both times ([`m6_bitexact_neon_t1.json`](results/pi/m6/m6_bitexact_neon_t1.json), [`m6_bitexact_neon_t4.json`](results/pi/m6/m6_bitexact_neon_t4.json)). `test_vectors` now runs the layer-by-layer check without a pool and then with 1, 2, 3 and 4 threads. Dropping the last block of 4 pixels from the split on purpose makes it fail on op 1 at byte 130,944, which is exactly where the last block starts (64 x 64 x 32 - 4 x 32).
+- **Where the missing 9 % go.** The big convolutions scale by 3.9 to 4.0. The last ones, on 8x8 maps, only have 16 blocks of 4 pixels, 4 per thread, and the hand-off costs more there (3.3 to 3.6x). The ReLU-requant passes are short (a few microseconds) and scale by 2.3 to 3.9. The ops I left on one thread (input table, max pool, GAP, linear) take 0.038 ms, 4 % of the total. The max pools even get twice slower with 4 threads (0.0074 to 0.0153 ms in all): their input was just written by the other cores, so it sits in the other cores' caches.
+
+## Milestone 5: removing the waste around the SDOTs## Milestone 5: removing the waste around the SDOTs
 
 ![Per-layer efficiency and time breakdown, milestone 4 against 5](figures/m5_neon_pi.png)
 
@@ -30,7 +50,7 @@ Results on the Pi, same protocol as before, from [`results/pi/m5/m5_summary.json
 | ONNX Runtime 1.32 int8, 4 threads | 2.34 | 90.3 | | 71 MB |
 
 - **E5: 42.7x** over the scalar build (target 10x), 9.6x over what gcc -O3 does alone.
-- **E6, 1 thread: 1.46x faster** than ONNX Runtime int8. At 4 threads ONNX Runtime is still ahead; that is milestone 6.
+- **E6, 1 thread: 1.46x faster** than ONNX Runtime int8. At 4 threads ONNX Runtime was still ahead; milestone 6 deals with that.
 - **E7: still 7 of 8.** The convolutions from the second on run at 75 to 91 % of the peak. The first one doubled, from 9 to 20 %, and halved its time (0.49 to 0.23 ms), but with only 27 MACs per output its im2col and requantization still cost more than its `SDOT`s. Making the bytes contiguous with fixed-size copies instead of `memcpy` calls brought almost nothing (0.289 to 0.276 ms in a quick test), which is how I found that the requantization, not the copy, was the bottleneck there.
 - **Still bit-exact**: 89,100 / 89,100 op outputs on the 4,050 test tiles ([`results/pi/m5/m5_bitexact_neon.json`](results/pi/m5/m5_bitexact_neon.json)). `test_kernels_neon` now runs 539 random convolution shapes twice, once with shifts that mix both requantization paths and once with every block on the fast one, plus all 256 inputs of a ReLU table. Three deliberate bugs, one per change (padding the implicit GEMM with 0, a wrong offset in the `TBL` lookup, `SQRDMULH`), each fail it and point the layer-by-layer test at the first layer that uses the broken code.
 
@@ -170,7 +190,8 @@ Reading the graph and measuring changed three design decisions. They are listed 
 
 - `ctest`: 8 tests (CRC-32, build info, requantization, every kernel on hand-computed cases, the model loader against corrupted files, layer-by-layer vectors, a smoke run of the benchmark binary, no allocation in inference), plus 2 in the NEON build (`test_kernels_neon`, and a smoke run of `sdot_peak`).
 - `pytest`: 59 tests. Each op on hand-sized inputs with the arithmetic in a comment, including the classic bug of padding with 0 instead of the input zero-point (injecting that bug on purpose fails 3 tests, with logits 199 LSB off). The blob is checked for round trip, CRC, alignment and reproducibility. The reference is checked against ORT on 32 real test tiles.
-- CI on every push: Python tests, x86 C build plus ASan/UBSan, and aarch64 Cortex-A76 cross-builds (scalar and NEON kernels) run under QEMU.
+- The layer-by-layer test runs without a thread pool and with 1, 2, 3 and 4 threads, and needs the same bytes every time.
+- CI on every push: Python tests, x86 C build plus ASan/UBSan, a ThreadSanitizer build for the thread pool, and aarch64 Cortex-A76 cross-builds (scalar and NEON kernels) run under QEMU.
 
 Every failing check prints `ECHEC <name>: obtenu=<value> attendu=<value>`.
 
@@ -192,11 +213,11 @@ python scripts/check_bitexact.py --runner build/tq_run --out results/pc/m2_bitex
 
 The test tiles are decoded once into `data/test_tiles.npz` (SHA-256 `355d91e5...`, recorded in every result) and copied as-is to the Pi, so both machines see the same input bytes whatever their JPEG decoder.
 
-On the Pi, with the repository and `data/test_tiles.npz` copied over, `bash scripts/run_on_pi.sh` builds, tests, checks bit-exactness, measures accuracy and runs the benchmark (about 40 minutes once the Python packages are installed). Details in [`docs/RASPBERRY_PI.md`](docs/RASPBERRY_PI.md). Back on the PC, `python scripts/plot_m3.py` draws the figure from the results. From milestone 4 on, the NEON engine is measured with `bash scripts/run_neon_on_pi.sh --milestone N` (about 15 minutes, CPU governor set to `performance` first), which writes `results/pi/mN/`; `python scripts/plot_m4.py` and `plot_m5.py` draw the figures.
+On the Pi, with the repository and `data/test_tiles.npz` copied over, `bash scripts/run_on_pi.sh` builds, tests, checks bit-exactness, measures accuracy and runs the benchmark (about 40 minutes once the Python packages are installed). Details in [`docs/RASPBERRY_PI.md`](docs/RASPBERRY_PI.md). Back on the PC, `python scripts/plot_m3.py` draws the figure from the results. From milestone 4 on, the NEON engine is measured with `bash scripts/run_neon_on_pi.sh --milestone N` (about 15 minutes, CPU governor set to `performance` first), which writes `results/pi/mN/`; `python scripts/plot_m4.py`, `plot_m5.py` and `plot_m6.py` draw the figures.
 
 ## Next
 
-Milestone 6: the four cores. ONNX Runtime int8 takes 2.34 ms with 4 threads. The plan is to split each convolution's pixel blocks across a pool of threads created once at init (so inference still never allocates), and to check that the bytes are the same whatever the number of threads.
+Milestone 7: putting it together. One figure with accuracy, latency and memory for every runtime and thread count (the Pareto front), and a final pass on this README.
 
 ## Model and data
 

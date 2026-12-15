@@ -73,6 +73,7 @@ def main() -> int:
                         help="precomputed golden records (.npz) instead of running golden.py (slow on the Pi)")
     parser.add_argument("--save-reference", type=Path, default=None,
                         help="write the golden records computed here to this .npz")
+    parser.add_argument("--threads", type=int, default=1, help="threads of the C engine (1 to 4)")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
@@ -84,7 +85,7 @@ def main() -> int:
         tiles_bin, out_bin = Path(tmp) / "tiles.bin", Path(tmp) / "out.bin"
         tiles_bin.write_bytes(np.ascontiguousarray(tiles).tobytes())
         print("C engine ...", flush=True)
-        run = subprocess.run([str(args.runner), str(args.model), str(tiles_bin), str(out_bin)],
+        run = subprocess.run([str(args.runner), str(args.model), str(tiles_bin), str(out_bin), str(args.threads)],
                              capture_output=True, text=True, check=False)
         if run.returncode != 0:
             print(run.stdout, run.stderr)

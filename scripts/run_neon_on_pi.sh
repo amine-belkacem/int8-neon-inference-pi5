@@ -57,16 +57,19 @@ done
 "${PY}" -m pytest -q > /dev/null || fail "Python tests failed"
 echo "Python tests pass"
 
-step "3/6 Bit-exactness of the NEON build (4,050 tiles, 22 ops each)"
-"${PY}" scripts/check_bitexact.py --runner build-neon/tq_run --reference results/pc/golden_reference.npz \
-    --build-label "Pi 5, build-neon" --out "${OUT}/m${M}_bitexact_neon.json" | tail -n 1
+step "3/6 Bit-exactness of the NEON build (4,050 tiles, 22 ops each), 1 and 4 threads"
+for t in 1 4; do
+    "${PY}" scripts/check_bitexact.py --runner build-neon/tq_run --reference results/pc/golden_reference.npz \
+        --threads "${t}" --build-label "Pi 5, build-neon, ${t} thread(s)" \
+        --out "${OUT}/m${M}_bitexact_neon_t${t}.json" | tail -n 1
+done
 
 step "4/6 SDOT peak of one core (pinned to core 3)"
 ITERS=20000000
 [[ "${QUICK}" == 1 ]] && ITERS=2000000
 taskset -c 3 build-neon/sdot_peak "${OUT}/m${M}_sdot_peak.json" "${ITERS}"
 
-step "5/6 Latency: scalar, -O3, NEON and ONNX Runtime int8, interleaved"
+step "5/6 Latency: scalar, -O3, NEON (1 to 4 threads) and ONNX Runtime int8 (1, 2, 4), interleaved"
 REPS=3
 RUNS=1000
 if [[ "${QUICK}" == 1 ]]; then
@@ -75,7 +78,8 @@ if [[ "${QUICK}" == 1 ]]; then
 fi
 "${PY}" scripts/bench_pi.py --novec build-novec --o3 build-o3 --neon build-neon --out-dir "${OUT}" \
     --summary "m${M}_summary.json" --repetitions "${REPS}" --runs "${RUNS}" \
-    --only tinyq_c_novec_t1 tinyq_c_o3_t1 tinyq_c_neon_t1 tinyq_ctypes_neon_t1 ort_int8_t1 ort_int8_t4 \
+    --only tinyq_c_novec_t1 tinyq_c_o3_t1 tinyq_c_neon_t1 tinyq_c_neon_t2 tinyq_c_neon_t3 tinyq_c_neon_t4 \
+           tinyq_ctypes_neon_t1 ort_int8_t1 ort_int8_t2 ort_int8_t4 \
     | tail -n 3
 
 step "6/6 Packing the results"

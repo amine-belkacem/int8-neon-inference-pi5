@@ -19,6 +19,10 @@
 void tq_input_lut_scalar(const tq_op *op, const uint8_t *tile, int8_t *out);
 void tq_conv3x3_scalar(const tq_op *op, const int8_t *in, int8_t *out);
 void tq_relu_requant_scalar(const tq_op *op, const int8_t *in, int8_t *out);
+/* The same on part of the output only, so that threads can share a layer:
+ * output pixels [p_begin, p_end) of a conv, elements [begin, end) of a ReLU-requant. */
+void tq_conv3x3_scalar_range(const tq_op *op, const int8_t *in, int8_t *out, size_t p_begin, size_t p_end);
+void tq_relu_requant_scalar_range(const tq_op *op, const int8_t *in, int8_t *out, size_t begin, size_t end);
 void tq_maxpool2x2_scalar(const tq_op *op, const int8_t *in, int8_t *out);
 void tq_relu_gap_requant_scalar(const tq_op *op, const int8_t *in, int8_t *out);
 /* acc (Cout values) receives the int32 accumulators if not NULL. */
@@ -43,6 +47,11 @@ void tq_conv3x3_neon_pack(const tq_op *op, int8_t *packed);
 void tq_conv3x3_neon(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out);
 void tq_relu_requant_neon_build_lut(const tq_op *op, int8_t lut[TQ_RELU_LUT_BYTES]);
 void tq_relu_requant_neon(const tq_op *op, const int8_t *lut, const int8_t *in, int8_t *out);
+/* Parts of the output, for threads: output pixels [p_begin, p_end) of a conv
+ * (p_begin a multiple of 4), elements [begin, end) of a ReLU-requant. */
+void tq_conv3x3_neon_range(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out,
+                           size_t p_begin, size_t p_end);
+void tq_relu_requant_neon_range(const int8_t *lut, const int8_t *in, int8_t *out, size_t begin, size_t end);
 void tq_maxpool2x2_neon(const tq_op *op, const int8_t *in, int8_t *out);
 #endif
 

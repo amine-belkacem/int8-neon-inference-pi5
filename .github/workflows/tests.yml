@@ -8,8 +8,8 @@ jobs:
   python:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
@@ -19,16 +19,18 @@ jobs:
       - run: python -m pytest -v
 
   c-x86:
-    # Native x86-64 build: the scalar engine, plus a sanitizer build that catches
-    # out-of-bounds accesses and undefined behaviour (signed overflow, bad shifts).
+    # Native x86-64 build of the scalar engine, plain, with AddressSanitizer +
+    # UBSan (out-of-bounds accesses, signed overflow, bad shifts), and with
+    # ThreadSanitizer (data races between the pool threads: test_vectors runs
+    # every layer with 1 to 4 threads).
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        sanitize: [OFF, ON]
+        sanitizer: [none, address, thread]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Golden per-layer vectors (NumPy only)
@@ -39,9 +41,13 @@ jobs:
       - name: Configure
         run: >
           cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          -DTQ_SANITIZE=${{ matrix.sanitize }} -DTQ_EXPECT_DOTPROD=0
+          -DTQ_SANITIZE=${{ matrix.sanitizer == 'address' && 'ON' || 'OFF' }}
+          -DTQ_TSAN=${{ matrix.sanitizer == 'thread' && 'ON' || 'OFF' }} -DTQ_EXPECT_DOTPROD=0
           -DTQ_VECTORS=${{ github.workspace }}/vectors.bin
       - run: cmake --build build -j
+      - name: Let ThreadSanitizer map its shadow memory (newer runner kernels randomise too much)
+        if: matrix.sanitizer == 'thread'
+        run: sudo sysctl vm.mmap_rnd_bits=28
       - run: ctest --test-dir build --output-on-failure -V
 
   c-aarch64-qemu:
@@ -54,8 +60,8 @@ jobs:
       matrix:
         kernels: [scalar, neon]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install cross toolchain and QEMU

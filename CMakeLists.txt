@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(tinyq VERSION 0.2.0 LANGUAGES C)
+project(tinyq VERSION 0.3.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -7,6 +7,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 option(TQ_WERROR "Treat compiler warnings as errors" ON)
 option(TQ_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(TQ_TSAN "Build with ThreadSanitizer (data races between the pool threads)" OFF)
 # Expected value of tq_has_dotprod() for this build. CI sets it to 1 on the
 # aarch64 job, so a toolchain that silently drops -mcpu=cortex-a76 fails a test
 # instead of producing a NEON-less binary that still looks green.
@@ -37,6 +38,13 @@ if(TQ_SANITIZE)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
     add_link_options(-fsanitize=address,undefined)
 endif()
+if(TQ_TSAN)
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=thread)
+endif()
+
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
 
 # Inference code: no allocation allowed (checked by the no_alloc test below).
 add_library(tq_core OBJECT
@@ -45,6 +53,7 @@ add_library(tq_core OBJECT
     engine/src/model.c
     engine/src/engine.c
     engine/src/kernels_scalar.c
+    engine/src/pool.c
 )
 if(TQ_KERNELS STREQUAL "neon")
     target_sources(tq_core PRIVATE engine/src/kernels_neon.c)
@@ -53,14 +62,17 @@ target_include_directories(tq_core PUBLIC engine/include)
 target_compile_options(tq_core PRIVATE ${TQ_WARNINGS})
 set_target_properties(tq_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-add_library(tq STATIC $<TARGET_OBJECTS:tq_core> engine/src/file_io.c)
+# file_io.c and pool_create.c allocate (load time only), so they stay out of tq_core.
+add_library(tq STATIC $<TARGET_OBJECTS:tq_core> engine/src/file_io.c engine/src/pool_create.c)
 target_include_directories(tq PUBLIC engine/include)
 target_compile_options(tq PRIVATE ${TQ_WARNINGS})
+target_link_libraries(tq PUBLIC Threads::Threads)
 
 # Shared library for the Python benchmark (ctypes), same objects.
-add_library(tq_shared SHARED $<TARGET_OBJECTS:tq_core> engine/src/file_io.c)
+add_library(tq_shared SHARED $<TARGET_OBJECTS:tq_core> engine/src/file_io.c engine/src/pool_create.c)
 target_include_directories(tq_shared PUBLIC engine/include)
 target_compile_options(tq_shared PRIVATE ${TQ_WARNINGS})
+target_link_libraries(tq_shared PRIVATE Threads::Threads)
 set_target_properties(tq_shared PROPERTIES OUTPUT_NAME tinyq PREFIX "lib")
 
 # Command-line runner: model + raw tiles -> per-op CRCs and logits.

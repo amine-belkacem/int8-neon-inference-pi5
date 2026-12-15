@@ -1,9 +1,9 @@
 /*
  * tq_bench: latency of the engine on real tiles, measured from C.
  *
- *   tq_bench <model.tq> <tiles.bin> <out.json> <warmup> <runs> [n_tiles]
+ *   tq_bench <model.tq> <tiles.bin> <out.json> <warmup> <runs> [n_tiles] [threads]
  *
- * Batch 1, one thread. The first n_tiles tiles (default 64) of tiles.bin are
+ * Batch 1, `threads` threads (default 1: no pool). The first n_tiles tiles (default 64) of tiles.bin are
  * cycled through: `warmup` untimed inferences, then `runs` timed ones, each
  * timed alone with a monotonic clock. Only n_tiles tiles are loaded, so the
  * peak RSS reported is the engine's (binary, model, arena, a few tiles) and
@@ -108,7 +108,7 @@ static long profile_runs(long runs)
 
 static int write_json(const char *path, const tq_model *model, size_t arena, long warmup, long runs,
                       long n_tiles, const double *lat_ms, const long *temp, const long *freq, long n_samples,
-                      long rss_loaded_kb, long rss_peak_kb, const double *op_ms)
+                      long rss_loaded_kb, long rss_peak_kb, const double *op_ms, long threads)
 {
     FILE *f = fopen(path, "w");
     if (f == NULL) {
@@ -126,7 +126,7 @@ static int write_json(const char *path, const tq_model *model, size_t arena, lon
         fprintf(f, "%s%.6f", i ? ", " : "", op_ms[i]);
     }
     fprintf(f, "],\n");
-    fprintf(f, "  \"threads\": 1,\n  \"n_ops\": %u,\n  \"arena_bytes\": %zu,\n", model->n_ops, arena);
+    fprintf(f, "  \"threads\": %ld,\n  \"n_ops\": %u,\n  \"arena_bytes\": %zu,\n", threads, model->n_ops, arena);
     fprintf(f, "  \"warmup_runs\": %ld,\n  \"runs\": %ld,\n  \"distinct_tiles\": %ld,\n", warmup, runs, n_tiles);
     fprintf(f, "  \"rss_after_load_kb\": %ld,\n  \"rss_peak_kb\": %ld,\n", rss_loaded_kb, rss_peak_kb);
     fprintf(f, "  \"temperature_millic\": [");
@@ -147,10 +147,12 @@ static int write_json(const char *path, const tq_model *model, size_t arena, lon
 
 int main(int argc, char **argv)
 {
-    long warmup = 0, runs = 0, n_tiles = DEFAULT_TILES;
-    if ((argc != 6 && argc != 7) || !parse_count(argv[4], 0, 1000000, &warmup)
-        || !parse_count(argv[5], 2, 1000000, &runs) || (argc == 7 && !parse_count(argv[6], 1, 100000, &n_tiles))) {
-        fprintf(stderr, "usage: %s <model.tq> <tiles.bin> <out.json> <warmup> <runs> [n_tiles]\n", argv[0]);
+    long warmup = 0, runs = 0, n_tiles = DEFAULT_TILES, threads = 1;
+    if (argc < 6 || argc > 8 || !parse_count(argv[4], 0, 1000000, &warmup)
+        || !parse_count(argv[5], 2, 1000000, &runs) || (argc >= 7 && !parse_count(argv[6], 1, 100000, &n_tiles))
+        || (argc == 8 && !parse_count(argv[7], 1, TQ_MAX_THREADS, &threads))) {
+        fprintf(stderr, "usage: %s <model.tq> <tiles.bin> <out.json> <warmup> <runs> [n_tiles] [threads 1-%d]\n",
+                argv[0], TQ_MAX_THREADS);
         return 2;
     }
 
@@ -180,6 +182,14 @@ int main(int argc, char **argv)
         || tq_engine_init(&engine, &model, arena, arena_size) != TQ_OK) {
         fprintf(stderr, "setup failed (tiles file too short or out of memory)\n");
         return 1;
+    }
+    tq_pool *pool = NULL;
+    if (threads > 1) {
+        if (tq_pool_create((int)threads, &pool) != TQ_OK) {
+            fprintf(stderr, "could not start %ld threads\n", threads);
+            return 1;
+        }
+        tq_engine_set_pool(&engine, pool);
     }
 
     int8_t logits[MAX_CLASSES];
@@ -219,12 +229,14 @@ int main(int argc, char **argv)
     profile_ops(&engine, tiles, tile_bytes, n_tiles, profile_runs(runs), work, op_ms);
     free(work);
     if (!write_json(argv[3], &model, arena_size, warmup, runs, n_tiles, lat_ms, temp, freq, s, rss_loaded_kb,
-                    rss_peak_kb, op_ms)) {
+                    rss_peak_kb, op_ms, threads)) {
         fprintf(stderr, "%s: write failed\n", argv[3]);
         return 1;
     }
-    printf("%ld runs written to %s (%s, %s kernels, %s)\n", runs, argv[3], tq_build_target(), tq_kernels_name(),
-           TQ_BUILD_FLAGS);
+    printf("%ld runs written to %s (%s, %s kernels, %ld thread(s), %s)\n", runs, argv[3], tq_build_target(),
+           tq_kernels_name(), threads, TQ_BUILD_FLAGS);
+
+    tq_pool_destroy(pool);
 
     free(freq);
     free(temp);

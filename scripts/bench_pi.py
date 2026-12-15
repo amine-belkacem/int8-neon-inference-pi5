@@ -39,7 +39,7 @@ def configurations(novec: Path, o3: Path, neon: Path | None = None) -> list[dict
     lib = novec / ctypes_engine.library_name()
     cfgs = []
     for runtime in ("torch_fp32", "ort_fp32", "ort_int8"):
-        for threads in (1, 4):
+        for threads in (1, 2, 4):
             cfgs.append({"name": f"{runtime}_t{threads}", "kind": "python", "runtime": runtime, "threads": threads})
     cfgs += [
         {"name": "tinyq_c_novec_t1", "kind": "c", "build": novec, "threads": 1},
@@ -47,8 +47,8 @@ def configurations(novec: Path, o3: Path, neon: Path | None = None) -> list[dict
         {"name": "tinyq_ctypes_novec_t1", "kind": "python", "runtime": "tinyq_ctypes", "threads": 1, "lib": lib},
     ]
     if neon is not None:
+        cfgs += [{"name": f"tinyq_c_neon_t{t}", "kind": "c", "build": neon, "threads": t} for t in (1, 2, 3, 4)]
         cfgs += [
-            {"name": "tinyq_c_neon_t1", "kind": "c", "build": neon, "threads": 1},
             {"name": "tinyq_ctypes_neon_t1", "kind": "python", "runtime": "tinyq_ctypes", "threads": 1,
              "lib": neon / ctypes_engine.library_name()},
         ]
@@ -78,7 +78,7 @@ def run_one(cfg: dict, tiles_bin: Path, out_json: Path, warmup: int, runs: int) 
     if cfg["kind"] == "c":
         exe = cfg["build"] / ("tq_bench.exe" if sys.platform == "win32" else "tq_bench")
         cmd = [str(exe), str(MODELS_DIR / "cnn_scratch.tq"), str(tiles_bin), str(out_json), str(warmup), str(runs),
-               str(TQ_BENCH_TILES)]
+               str(TQ_BENCH_TILES), str(cfg["threads"])]
     else:
         cmd = [sys.executable, "-m", "tinyq.bench_worker", "--runtime", cfg["runtime"], "--threads",
                str(cfg["threads"]), "--warmup", str(warmup), "--runs", str(runs), "--tiles", str(tiles_bin),

@@ -1,7 +1,7 @@
 /*
  * tq_run: run the engine on a file of raw tiles and record what it computed.
  *
- *   tq_run <model.tq> <tiles.bin> <out.bin>
+ *   tq_run <model.tq> <tiles.bin> <out.bin> [threads]
  *
  * tiles.bin is N tiles of in_h x in_w x in_c bytes back to back
  * (scripts/check_bitexact.py writes it from data/test_tiles.npz). For each
@@ -86,10 +86,19 @@ int main(int argc, char **argv)
     tq_status st;
     int rc = 1;
 
-    if (argc != 4) {
-        fprintf(stderr, "usage: %s <model.tq> <tiles.bin> <out.bin>\n", argv[0]);
+    long threads = 1;
+    if (argc == 5) {
+        char *end = NULL;
+        threads = strtol(argv[4], &end, 10);
+        if (end == argv[4] || *end != '\0' || threads < 1 || threads > TQ_MAX_THREADS) {
+            argc = 0; /* falls into the usage message */
+        }
+    }
+    if (argc != 4 && argc != 5) {
+        fprintf(stderr, "usage: %s <model.tq> <tiles.bin> <out.bin> [threads 1-%d]\n", argv[0], TQ_MAX_THREADS);
         return 2;
     }
+    tq_pool *pool = NULL;
     if ((st = tq_read_file(argv[1], &blob, &blob_size)) != TQ_OK
         || (st = tq_model_parse(blob, blob_size, &model)) != TQ_OK) {
         fprintf(stderr, "%s: %s\n", argv[1], tq_status_str(st));
@@ -106,19 +115,23 @@ int main(int argc, char **argv)
         } else if ((arena = tq_alloc_aligned(arena_size)) == NULL
                    || (st = tq_engine_init(&engine, &model, arena, arena_size)) != TQ_OK) {
             fprintf(stderr, "engine init: %s\n", arena == NULL ? "out of memory" : tq_status_str(st));
+        } else if (threads > 1 && tq_pool_create((int)threads, &pool) != TQ_OK) {
+            fprintf(stderr, "could not start %ld threads\n", threads);
         } else if ((out = fopen(argv[3], "wb")) == NULL) {
             fprintf(stderr, "%s: cannot open for writing\n", argv[3]);
         } else {
+            tq_engine_set_pool(&engine, pool);
             rc = run_all(&model, &engine, tiles, tiles_size / tile_bytes, out);
             if (fclose(out) != 0) {
                 rc = 1;
             }
             if (rc == 0) {
-                printf("%zu tiles, %u ops, arena %zu bytes, build %s\n", tiles_size / tile_bytes, model.n_ops,
-                       arena_size, tq_build_target());
+                printf("%zu tiles, %u ops, arena %zu bytes, build %s, %s kernels, %ld thread(s)\n",
+                       tiles_size / tile_bytes, model.n_ops, arena_size, tq_build_target(), tq_kernels_name(), threads);
             }
         }
     }
+    tq_pool_destroy(pool);
     tq_free_aligned(arena);
     tq_free_aligned(tiles);
     tq_free_aligned(blob);

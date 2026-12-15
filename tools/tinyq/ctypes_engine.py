@@ -36,7 +36,8 @@ class _Model(ctypes.Structure):
 
 
 class _Engine(ctypes.Structure):
-    _fields_ = [("model", ctypes.c_void_p), ("buf", ctypes.c_void_p * 2), ("scratch", ctypes.c_void_p),
+    _fields_ = [("model", ctypes.c_void_p), ("pool", ctypes.c_void_p), ("buf", ctypes.c_void_p * 2),
+                ("scratch", ctypes.c_void_p), ("scratch_stride", ctypes.c_size_t),
                 ("packed", ctypes.c_void_p * TQ_MAX_OPS)]
 
 

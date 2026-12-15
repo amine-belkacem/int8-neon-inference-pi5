@@ -62,14 +62,23 @@ typedef struct {
     tq_op ops[TQ_MAX_OPS];
 } tq_model;
 
+/* Most threads one engine can use: the Pi 5 has 4 cores. */
+#define TQ_MAX_THREADS 4
+
+/* Worker threads, created once at load time (engine/src/pool_create.c). */
+typedef struct tq_pool tq_pool;
+
 typedef struct {
     const tq_model *model;
+    tq_pool *pool;  /* NULL: everything on the calling thread */
     int8_t *buf[2]; /* ping-pong activation buffers inside the arena */
     /* NEON build only (NULL otherwise), both inside the arena and filled by
      * tq_engine_init: per op, the conv weights and requantization constants
      * re-laid out for the SDOT kernel, or the 256-byte ReLU-requant table;
-     * and the conv scratch (padding row or im2col rows). */
+     * and the conv scratch (padding row or im2col rows), one per thread,
+     * scratch_stride bytes apart. */
     int8_t *scratch;
+    size_t scratch_stride;
     const int8_t *packed[TQ_MAX_OPS];
 } tq_engine;
 
@@ -105,6 +114,20 @@ size_t tq_arena_bytes(const tq_model *model);
 const char *tq_kernels_name(void);
 
 tq_status tq_engine_init(tq_engine *engine, const tq_model *model, void *arena, size_t arena_size);
+
+/*
+ * Threads. tq_pool_create starts n_threads - 1 workers (n_threads from 1 to
+ * TQ_MAX_THREADS); the thread that calls tq_run is the n-th. Load time only:
+ * it allocates, tq_run never does. Each conv and ReLU-requant is split into
+ * contiguous blocks of output pixels, one per thread, and every output is
+ * computed exactly as with one thread, so the bytes do not depend on
+ * n_threads. Workers spin briefly between ops, then sleep. One pool serves
+ * one engine at a time.
+ */
+tq_status tq_pool_create(int n_threads, tq_pool **pool);
+void tq_pool_destroy(tq_pool *pool);
+int tq_pool_threads(const tq_pool *pool); /* 1 for NULL */
+void tq_engine_set_pool(tq_engine *engine, tq_pool *pool);
 
 /*
  * One inference on a uint8 tile (in_h x in_w x in_c, HWC). Writes the int8

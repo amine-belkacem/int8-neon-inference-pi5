@@ -94,18 +94,34 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* Without a pool, then with 1 to TQ_MAX_THREADS threads: the bytes must
+     * be the reference ones every time, whatever the split. */
     int8_t logits[64];
-    for (size_t t = 0; t < n_tiles; ++t, p += per_tile) {
-        const uint8_t *q = p + tile_bytes;
-        for (size_t i = 0; i < n_ops; ++i) {
-            ctx.expected[i] = q;
-            q += ctx.expected_bytes[i];
+    const uint8_t *first_tile = p;
+    for (int threads = 0; threads <= TQ_MAX_THREADS; ++threads) {
+        tq_pool *pool = NULL;
+        if (threads > 0 && tq_pool_create(threads, &pool) != TQ_OK) {
+            printf("ECHEC creation du pool de %d threads\n", threads);
+            return 1;
         }
-        ctx.tile = t;
-        TQ_CHECK_EQ_INT("tq_run", tq_run(&engine, p, logits, NULL, compare, &ctx), TQ_OK);
+        tq_engine_set_pool(&engine, pool);
+        ctx.ops_checked = 0;
+        p = first_tile;
+        for (size_t t = 0; t < n_tiles; ++t, p += per_tile) {
+            const uint8_t *q = p + tile_bytes;
+            for (size_t i = 0; i < n_ops; ++i) {
+                ctx.expected[i] = q;
+                q += ctx.expected_bytes[i];
+            }
+            ctx.tile = t;
+            TQ_CHECK_EQ_INT("tq_run", tq_run(&engine, p, logits, NULL, compare, &ctx), TQ_OK);
+        }
+        printf("%d thread(s)%s: %zu tiles x %zu ops compared (%d op outputs)\n", threads == 0 ? 1 : threads,
+               threads == 0 ? ", no pool" : "", n_tiles, n_ops, ctx.ops_checked);
+        TQ_CHECK_EQ_INT("ops comparees", (size_t)ctx.ops_checked, n_tiles * n_ops);
+        tq_engine_set_pool(&engine, NULL);
+        tq_pool_destroy(pool);
     }
-    printf("%zu tiles x %zu ops compared (%d op outputs)\n", n_tiles, n_ops, ctx.ops_checked);
-    TQ_CHECK_EQ_INT("ops comparees", (size_t)ctx.ops_checked, n_tiles * n_ops);
 
     tq_free_aligned(arena);
     tq_free_aligned(vec);

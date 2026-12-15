@@ -212,8 +212,43 @@ change.
     1 thread: 1.46x faster than ONNX Runtime int8 (5.21 ms). E7: still 7 of
     8; the first conv went from 9 to 20 % of the peak and from 0.49 to
     0.23 ms, but with 27 MACs per output its im2col and requantization still
-    cost more than its `SDOT`s. ONNX Runtime at 4 threads (2.34 ms) is the
+    cost more than its `SDOT`s. ONNX Runtime at 4 threads (2.34 ms) was the
     next target: milestone 6.
+
+## Changes after milestone 6
+
+17. **A thread pool created once, at load time.** `tq_pool_create(n)`
+    starts n - 1 workers (n <= 4); `tq_engine_set_pool` attaches it. For
+    each conv and each ReLU-requant, the caller publishes the job (function,
+    argument, `pending = n - 1`) and bumps a generation counter, runs part 0
+    itself, then spins until `pending` is 0 (acquire; each worker decrements
+    it with release). Workers spin on the generation with `yield` for up to
+    200,000 rounds, then sleep on a condition variable; a `sleepers` counter,
+    read after the generation bump (both seq_cst), tells the caller whether
+    a broadcast is needed. `pool.c` holds only this inference path and
+    allocates nothing; `pool_create.c` (threads, calloc) stays out of the
+    core library, like `file_io.c`. The other ops (input table, max pool,
+    GAP, linear) stay on the calling thread.
+18. **The split cannot change the bytes.** A conv is cut on blocks of 4
+    output pixels (the micro-kernel's unit) and a ReLU-requant on 16-byte
+    chunks, in contiguous ranges. Each pixel is computed by the same code
+    with the same accumulators whatever the thread count, and each thread
+    has its own im2col scratch in the arena (4 x the single-thread size,
+    set aside at init). The layer-by-layer test checks it anyway, without a
+    pool and with 1 to 4 threads.
+19. **One race fixed before the first run.** A worker that started after the
+    first job was published used to take the current generation as already
+    seen and skip it, so the caller waited forever. Workers now start from
+    generation 0. CI gained a ThreadSanitizer job (with
+    `vm.mmap_rnd_bits=28`, which TSan needs on the Ubuntu 24.04 runners).
+20. **Where the targets stand.** 0.96 ms per tile with 4 threads, 3.65x the
+    single-thread time (3.51 ms), 220 GMAC/s or 72 % of four times the
+    single-core peak. E6 at 4 threads: 2.4x faster than ONNX Runtime int8
+    (2.32 ms). Still bit-exact on the 4,050 tiles, with 1 and 4 threads.
+    The losses: the 8x8 convs have only 16 pixel blocks (3.3 to 3.6x), the
+    short ReLU passes (2.3 to 3.9x), and the ops left on one thread
+    (0.038 ms, 4 %), of which the max pools run twice slower than at
+    1 thread because their input sits in the other cores' caches.
 
 ## Measurement protocol (Pi 5)
 

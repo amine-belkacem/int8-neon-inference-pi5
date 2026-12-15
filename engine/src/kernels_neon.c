@@ -420,17 +420,17 @@ static inline void store16(int8_t *dst, int8x16_t v, size_t n)
     int32x4_t a20 = b0, a21 = b1, a22 = b2, a23 = b3;                   \
     int32x4_t a30 = b0, a31 = b1, a32 = b2, a33 = b3
 
-static void conv_im2col(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out)
+static void conv_im2col(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out,
+                        size_t p_begin, size_t p_end)
 {
     const size_t kp = padded_k(op);
     const size_t cout = op->out_c;
-    const size_t npix = (size_t)op->out_h * op->out_w;
     const size_t nb = n_blocks(op);
     const size_t bbytes = block_bytes(op);
     const int32x4_t zp_out = vdupq_n_s32(op->zp_out);
 
-    for (size_t p0 = 0; p0 < npix; p0 += PIX_BLOCK) {
-        const size_t np = npix - p0 < PIX_BLOCK ? npix - p0 : PIX_BLOCK;
+    for (size_t p0 = p_begin; p0 < p_end; p0 += PIX_BLOCK) {
+        const size_t np = p_end - p0 < PIX_BLOCK ? p_end - p0 : PIX_BLOCK;
         for (size_t r = 0; r < PIX_BLOCK; ++r) {
             if (r < np) {
                 im2col_row(op, in, p0 + r, scratch + r * kp, kp);
@@ -453,13 +453,13 @@ static void conv_im2col(const tq_op *op, const int8_t *packed, int8_t *scratch, 
     }
 }
 
-static void conv_implicit(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out)
+static void conv_implicit(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out,
+                          size_t p_begin, size_t p_end)
 {
     const int h = op->in_h;
     const int w = op->in_w;
     const size_t cin = op->in_c;
     const size_t cout = op->out_c;
-    const size_t npix = (size_t)op->out_h * op->out_w;
     const size_t nb = n_blocks(op);
     const size_t bbytes = block_bytes(op);
     const int32x4_t zp_out = vdupq_n_s32(op->zp_out);
@@ -468,8 +468,8 @@ static void conv_implicit(const tq_op *op, const int8_t *packed, int8_t *scratch
 
     memset(scratch, (int8_t)op->zp_in, cin); /* what an outside tap reads: the code of the real 0 */
 
-    for (size_t p0 = 0; p0 < npix; p0 += PIX_BLOCK) {
-        const size_t np = npix - p0 < PIX_BLOCK ? npix - p0 : PIX_BLOCK;
+    for (size_t p0 = p_begin; p0 < p_end; p0 += PIX_BLOCK) {
+        const size_t np = p_end - p0 < PIX_BLOCK ? p_end - p0 : PIX_BLOCK;
         for (size_t r = 0; r < PIX_BLOCK; ++r) {
             const size_t p = r < np ? p0 + r : p0; /* tail: any valid pixel, never stored */
             const int oy = (int)(p / (size_t)w);
@@ -496,13 +496,19 @@ static void conv_implicit(const tq_op *op, const int8_t *packed, int8_t *scratch
     }
 }
 
-void tq_conv3x3_neon(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out)
+void tq_conv3x3_neon_range(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out,
+                           size_t p_begin, size_t p_end)
 {
     if (implicit_gemm(op)) {
-        conv_implicit(op, packed, scratch, in, out);
+        conv_implicit(op, packed, scratch, in, out, p_begin, p_end);
     } else {
-        conv_im2col(op, packed, scratch, in, out);
+        conv_im2col(op, packed, scratch, in, out, p_begin, p_end);
     }
+}
+
+void tq_conv3x3_neon(const tq_op *op, const int8_t *packed, int8_t *scratch, const int8_t *in, int8_t *out)
+{
+    tq_conv3x3_neon_range(op, packed, scratch, in, out, 0, (size_t)op->out_h * op->out_w);
 }
 
 void tq_relu_requant_neon_build_lut(const tq_op *op, int8_t lut[256])
@@ -519,14 +525,18 @@ void tq_relu_requant_neon_build_lut(const tq_op *op, int8_t lut[256])
 
 void tq_relu_requant_neon(const tq_op *op, const int8_t *lut, const int8_t *in, int8_t *out)
 {
-    const size_t n = (size_t)op->in_h * op->in_w * op->in_c;
+    tq_relu_requant_neon_range(lut, in, out, 0, (size_t)op->in_h * op->in_w * op->in_c);
+}
+
+void tq_relu_requant_neon_range(const int8_t *lut, const int8_t *in, int8_t *out, size_t begin, size_t end)
+{
     /* The 256-byte table in 4 quarters of 4 registers: TBL looks up 64 bytes at a time. */
     const int8x16x4_t t0 = vld1q_s8_x4(lut), t1 = vld1q_s8_x4(lut + 64);
     const int8x16x4_t t2 = vld1q_s8_x4(lut + 128), t3 = vld1q_s8_x4(lut + 192);
     const uint8x16_t flip = vdupq_n_u8(0x80), q64 = vdupq_n_u8(64);
-    size_t i = 0;
+    size_t i = begin;
 
-    for (; i + 16 <= n; i += 16) {
+    for (; i + 16 <= end; i += 16) {
         /* int8 x -> table index x + 128, the same as flipping the sign bit */
         const uint8x16_t idx = veorq_u8(vreinterpretq_u8_s8(vld1q_s8(in + i)), flip);
         /* Each TBX only replaces the lanes whose index (minus the quarter's start) is below 64. */
@@ -538,7 +548,7 @@ void tq_relu_requant_neon(const tq_op *op, const int8_t *lut, const int8_t *in, 
         r = vqtbx4q_s8(r, t3, vsubq_u8(idx2, q64));
         vst1q_s8(out + i, r);
     }
-    for (; i < n; ++i) {
+    for (; i < end; ++i) {
         out[i] = lut[(int)in[i] + 128];
     }
 }

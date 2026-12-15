@@ -63,9 +63,10 @@ int main(int argc, char **argv)
      * total 1,202,176. Plus one 256-byte table per ReLU-requant op (7 of
      * them): 1,792. Plus the conv scratch: the implicit-GEMM convs need one
      * padding row of Cin bytes (at most 256), the first conv (Cin = 3) four
-     * im2col rows of 32 bytes (128), so 256.
-     * 262,144 + 1,202,176 + 1,792 + 256 = 1,466,368. */
-    TQ_CHECK_EQ_INT("taille arene (neon)", tq_arena_bytes(&model), 1466368);
+     * im2col rows of 32 bytes (128), so 256, once per possible thread (4):
+     * 1,024.
+     * 262,144 + 1,202,176 + 1,792 + 1,024 = 1,467,136. */
+    TQ_CHECK_EQ_INT("taille arene (neon)", tq_arena_bytes(&model), 1467136);
 #else
     TQ_CHECK_EQ_INT("taille arene", tq_arena_bytes(&model), 262144);
 #endif

@@ -24,15 +24,23 @@ void tq_input_lut_scalar(const tq_op *op, const uint8_t *tile, int8_t *out)
  */
 void tq_conv3x3_scalar(const tq_op *op, const int8_t *in, int8_t *out)
 {
+    tq_conv3x3_scalar_range(op, in, out, 0, (size_t)op->out_h * op->out_w);
+}
+
+/* Output pixels p_begin .. p_end - 1 (row-major), so threads can share a layer. */
+void tq_conv3x3_scalar_range(const tq_op *op, const int8_t *in, int8_t *out, size_t p_begin, size_t p_end)
+{
     const int h = op->in_h;
     const int w = op->in_w;
     const int cin = op->in_c;
     const int cout = op->out_c;
     const int32_t zp_in = op->zp_in;
 
-    for (int oy = 0; oy < h; ++oy) {
-        for (int ox = 0; ox < w; ++ox) {
-            int8_t *dst = out + ((size_t)oy * (size_t)w + (size_t)ox) * (size_t)cout;
+    for (size_t p = p_begin; p < p_end; ++p) {
+        const int oy = (int)(p / (size_t)w);
+        const int ox = (int)(p % (size_t)w);
+        {
+            int8_t *dst = out + p * (size_t)cout;
             for (int co = 0; co < cout; ++co) {
                 const int8_t *w_co = op->weights + (size_t)co * 9u * (size_t)cin;
                 int32_t acc = op->bias[co];
@@ -61,8 +69,13 @@ void tq_conv3x3_scalar(const tq_op *op, const int8_t *in, int8_t *out)
 
 void tq_relu_requant_scalar(const tq_op *op, const int8_t *in, int8_t *out)
 {
-    const size_t n = (size_t)op->in_h * op->in_w * op->in_c;
-    for (size_t i = 0; i < n; ++i) {
+    tq_relu_requant_scalar_range(op, in, out, 0, (size_t)op->in_h * op->in_w * op->in_c);
+}
+
+/* Elements begin .. end - 1. */
+void tq_relu_requant_scalar_range(const tq_op *op, const int8_t *in, int8_t *out, size_t begin, size_t end)
+{
+    for (size_t i = begin; i < end; ++i) {
         int32_t d = (int32_t)in[i] - op->zp_in;
         if (d < 0) {
             d = 0;
